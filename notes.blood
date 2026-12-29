@@ -1,0 +1,146 @@
+/// Treble-clef note definitions, chromatic pitch matching, and landmark coaching hints.
+namespace note_quiz
+
+/// Number of diatonic treble-clef notes in the trainer (C4 through A5).
+pub const NOTE_COUNT: u64 = 13u64
+/// Number of natural pitch classes (C, D, E, F, G, A, H/B).
+pub const PITCH_COUNT: u64 = 7u64
+/// Number of chromatic pitch classes in one octave (C through H/B).
+pub const CHROMATIC_COUNT: u64 = 12u64
+/// Number of chromatic semitones spanning C4 (`0`) through A5 (`21`).
+pub const SEMITONE_COUNT: u64 = 22u64
+
+/// Maps a diatonic treble-clef `step` (`0` = C4 .. `12` = A5) to its semitone offset above C4.
+pub fn step_to_semitone(step: u64) -> u64 {
+    match step {
+        0u64 => 0u64
+        1u64 => 2u64
+        2u64 => 4u64
+        3u64 => 5u64
+        4u64 => 7u64
+        5u64 => 9u64
+        6u64 => 11u64
+        7u64 => 12u64
+        8u64 => 14u64
+        9u64 => 16u64
+        10u64 => 17u64
+        11u64 => 19u64
+        12u64 => 21u64
+        _ => 0u64
+    }
+}
+
+/// Chromatic pitch class (`0` = C, `1` = C#, ..., `11` = H/B) for diatonic `step`.
+pub fn step_to_pc(step: u64) -> u64 {
+    step_to_semitone(step) % CHROMATIC_COUNT
+}
+
+/// Maps a natural pitch index (`0` = C .. `6` = H) to its chromatic pitch class (`0..12`).
+pub fn pitch_to_pc(pitch: u64) -> u64 {
+    match pitch {
+        0u64 => 0u64
+        1u64 => 2u64
+        2u64 => 4u64
+        3u64 => 5u64
+        4u64 => 7u64
+        5u64 => 9u64
+        6u64 => 11u64
+        _ => 0u64
+    }
+}
+
+/// True when chromatic pitch class `pc` matches diatonic `step` (both in range).
+pub fn is_correct_pc(step: u64, pc: u64) -> bool {
+    step < NOTE_COUNT && pc < CHROMATIC_COUNT && step_to_pc(step) == pc
+}
+
+/// Maps a chromatic pitch class (`0..12`) to the semitone in `0..SEMITONE_COUNT` closest to `target_step`.
+pub fn nearest_semitone_for_pc(target_step: u64, pc: u64) -> u64 {
+    let target_semi = step_to_semitone(target_step)
+    let lo = if pc < CHROMATIC_COUNT { pc } else { 0u64 }
+    let hi = lo + CHROMATIC_COUNT
+    if hi >= SEMITONE_COUNT { return lo }
+    let d_lo = if target_semi >= lo { target_semi - lo } else { lo - target_semi }
+    let d_hi = if target_semi >= hi { target_semi - hi } else { hi - target_semi }
+    if d_hi < d_lo { hi } else { lo }
+}
+
+/// Short display label for a chromatic pitch class (`pressed_b` renders 11 as `"B"` instead of `"H"`).
+pub fn pc_label(pc: u64, pressed_b: bool) -> str {
+    match pc {
+        0u64 => "C"
+        1u64 => "C#"
+        2u64 => "D"
+        3u64 => "D#"
+        4u64 => "E"
+        5u64 => "F"
+        6u64 => "F#"
+        7u64 => "G"
+        8u64 => "G#"
+        9u64 => "A"
+        10u64 => "A#"
+        11u64 => if pressed_b { "B" } else { "H" }
+        _ => "?"
+    }
+}
+
+/// Compact note label with octave (for example `"C4"`, `"G4"`, `"H4"`, `"A5"`).
+pub fn note_short_label(step: u64) -> str {
+    match step {
+        0u64 => "C4"
+        1u64 => "D4"
+        2u64 => "E4"
+        3u64 => "F4"
+        4u64 => "G4"
+        5u64 => "A4"
+        6u64 => "H4"
+        7u64 => "C5"
+        8u64 => "D5"
+        9u64 => "E5"
+        10u64 => "F5"
+        11u64 => "G5"
+        12u64 => "A5"
+        _ => "?"
+    }
+}
+
+/// Display label shown in feedback messages (for example `"G (G4)"` or `"H / B (H4)"`).
+pub fn note_full_label(step: u64) -> str {
+    match step {
+        0u64 => "C (C4)"
+        1u64 => "D (D4)"
+        2u64 => "E (E4)"
+        3u64 => "F (F4)"
+        4u64 => "G (G4)"
+        5u64 => "A (A4)"
+        6u64 => "H / B (H4)"
+        7u64 => "C (C5)"
+        8u64 => "D (D5)"
+        9u64 => "E (E5)"
+        10u64 => "F (F5)"
+        11u64 => "G (G5)"
+        12u64 => "A (A5)"
+        _ => "?"
+    }
+}
+
+/// Concise Finnish landmark coaching hint for `step` without revealing the answer letter directly
+/// (except where the note itself IS a landmark anchor such as G4, C5, F5, or middle C4).
+pub fn landmark_hint(step: u64) -> str {
+    match step {
+        0u64 => "Kiintopiste: oma apuviiva viivaston alla (keski-C)."
+        1u64 => "1 askel ylös apuviivalta (C4) — roikkuu 1. viivan alla."
+        2u64 => "2 askelta alas G-viivalta (2. viiva) — alin viiva."
+        3u64 => "1 askel alas G-viivalta (2. viiva)."
+        4u64 => "Kiintopiste: 2. viiva — G-avaimen kierteen keskipiste."
+        5u64 => "1 askel ylös G-viivalta (2. viiva)."
+        6u64 => "2 askelta ylös G-viivalta — tai 1 askel alas C5-välistä."
+        7u64 => "Kiintopiste: 3. väli alhaalta (ylempi C)."
+        8u64 => "1 askel ylös C5-välistä (3. väli) — 4. viiva."
+        9u64 => "1 askel alas ylimmältä F-viivalta (5. viiva)."
+        10u64 => "Kiintopiste: ylin (5.) viiva (F5)."
+        11u64 => "1 askel ylös ylimmältä F-viivalta (5. viiva)."
+        12u64 => "2 askelta ylös ylimmältä F-viivalta — 1. apuviiva ylhäällä."
+        _ => ""
+    }
+}

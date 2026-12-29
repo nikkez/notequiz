@@ -1,0 +1,16 @@
+/// Interactive treble-clef note reading trainer (`note_quiz.main`).
+Package {
+    name: "note_quiz"
+    version: "0.1.0"
+    toolchain: "0.0.25"
+    entry: "note_quiz.main"
+    caps: [.Random, .Clock, .Fs, .Env, .Process]
+    test_caps: []
+    deps: [
+        Dep { name: "audio", source: .Blood, caps: [.Fs] },
+        Dep { name: "motion", source: .Blood },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true },
+        Dep { name: "ui.tokens", source: .Blood },
+    ]
+}

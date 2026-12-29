@@ -1,0 +1,113 @@
+/// Progressive skill levels (Tasot 1–5 + Vapaa harjoitus) with per-level note pools and goals.
+namespace note_quiz
+
+/// Number of structured unlockable skill levels (`0..LEVEL_COUNT`).
+pub const LEVEL_COUNT: u64 = 5u64
+/// Special level id for unrestricted free practice across all 13 treble-clef notes.
+pub const LEVEL_FREE: u64 = 5u64
+
+/// Finnish display name for `level` (`0..=4` or `LEVEL_FREE`).
+pub fn level_name(level: u64) -> str {
+    match level {
+        0u64 => "Kiintopisteet"
+        1u64 => "Alarekisteri"
+        2u64 => "Koko viivasto"
+        3u64 => "Koko G-avain"
+        4u64 => "Sujuvuus"
+        _ => "Vapaa harjoitus"
+    }
+}
+
+/// Target EMA recognition time (ms) required to master a note on `level`.
+pub fn level_target_ms(level: u64) -> u64 {
+    match level {
+        0u64 => 1400u64
+        1u64 => 1300u64
+        2u64 => 1200u64
+        3u64 => 1100u64
+        4u64 => 850u64
+        _ => 1000u64
+    }
+}
+
+/// Minimum correct hits per note required to master it on `level`.
+pub fn level_min_hits(level: u64) -> u64 {
+    if level == 4u64 { 3u64 } else { 2u64 }
+}
+
+/// Maximum adaptive selection weight allowed for a note to count as mastered on `level`.
+pub fn level_max_weight(level: u64) -> u64 {
+    match level {
+        0u64 => 35u64
+        1u64 => 30u64
+        2u64 => 28u64
+        3u64 => 25u64
+        4u64 => 18u64
+        _ => 25u64
+    }
+}
+
+/// True when diatonic `step` (`0` = C4 .. `12` = A5) belongs to `level`'s active note pool.
+pub fn level_contains_step(level: u64, step: u64) -> bool {
+    if step >= NOTE_COUNT { return false }
+    match level {
+        0u64 => step == 0u64 || step == 4u64 || step == 7u64 || step == 10u64
+        1u64 => step <= 4u64
+        2u64 => step >= 2u64 && step <= 10u64
+        _ => true
+    }
+}
+
+/// True when `st` satisfies `level`'s hit-count, speed, and reliability goal.
+pub fn level_note_mastered(level: u64, st: NoteStats) -> bool {
+    st.hits >= level_min_hits(level)
+        && st.ema_ms <= level_target_ms(level).to_f32()
+        && st.weight() <= level_max_weight(level)
+}
+
+/// Returns `(mastered_count, total_notes)` for `level`.
+pub fn level_progress(level: u64, stats: [NoteStats; 13]) -> (u64, u64) {
+    let done: u64 = 0u64
+    let total: u64 = 0u64
+    for step in 0..NOTE_COUNT {
+        if level_contains_step(level, step) {
+            total += 1u64
+            if level_note_mastered(level, stats[step]) {
+                done += 1u64
+            }
+        }
+    }
+    (done, total)
+}
+
+/// True when a structured level (`0..LEVEL_COUNT`) has every note in its pool mastered.
+pub fn level_is_complete(level: u64, stats: [NoteStats; 13]) -> bool {
+    if level >= LEVEL_COUNT { return false }
+    let (done, total) = level_progress(level, stats)
+    total > 0u64 && done == total
+}
+
+/// Computes the sequential highest unlocked level (`0..=LEVEL_COUNT`, where `LEVEL_COUNT`
+/// means all 5 structured levels are complete). Never skips an uncleared level.
+pub fn recompute_unlocked_level(stats: [NoteStats; 13], saved_unlocked: u64) -> u64 {
+    let computed: u64 = 0u64
+    while computed < LEVEL_COUNT && level_is_complete(computed, stats) {
+        computed += 1u64
+    }
+    let best = if saved_unlocked > computed { saved_unlocked } else { computed }
+    if best > LEVEL_COUNT { LEVEL_COUNT } else { best }
+}
+
+/// Picks an initial random note belonging to `level`.
+pub fn level_first_step(mut rng: std.rand.Rng, level: u64) -> u64 {
+    let pool: [u64; 13] = [0u64; 13]
+    let n: u64 = 0u64
+    for step in 0..NOTE_COUNT {
+        if level_contains_step(level, step) {
+            pool[n] = step
+            n += 1u64
+        }
+    }
+    if n == 0u64 { return 4u64 }
+    pool[rng.below(n)]
+}

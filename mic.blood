@@ -1,0 +1,587 @@
+/// Live microphone / guitar pitch-class detection (`audio.YinDetector`) and streaming PCM capture.
+namespace note_quiz
+
+/// Sample rate (Hz) requested from the OS microphone capture stream.
+pub const MIC_SAMPLE_RATE: u32 = 22_050u32
+/// Lower frequency bound (Hz) covering guitar low E2 (`82.4 Hz`).
+pub const MIC_MIN_HZ: f32 = 75.0
+/// Upper frequency bound (Hz) covering upper guitar fretboard and treble clef.
+pub const MIC_MAX_HZ: f32 = 1200.0
+/// Analysis window length in samples integrated by YIN.
+pub const MIC_WINDOW: u64 = 1024u64
+/// Analysis hop size in samples (`441` = 20 ms at `22_050 Hz`).
+pub const MIC_HOP: u64 = 441u64
+/// Echo-suppression mute window (ns) after playing a clean or wrong feedback tone.
+pub const MIC_ECHO_MUTE_NS: u64 = 750_000_000u64
+/// Echo-suppression mute window (ns) after playing the level-up fanfare.
+pub const MIC_FANFARE_MUTE_NS: u64 = 950_000_000u64
+
+priv const MIC_RMS_GATE: f32 = 0.032
+priv const MIC_RMS_RELEASE: f32 = 0.016
+priv const MIC_MIN_CLARITY: f32 = 0.85
+priv const MIC_MAX_CENTS: i32 = 35i32
+priv const MIC_STABLE_HOPS: u64 = 12u64
+priv const MIC_ONSET_RATIO: f32 = 1.65
+priv const MIC_READ_CAP_BYTES: u64 = 16_384u64
+priv const MIC_MAX_READS: u64 = 8u64
+
+/// Runtime state of the optional microphone listener.
+@derive(Copy, Eq, Show)
+pub enum MicStatus {
+    Off
+    Listening
+    MutedEcho
+    Unavailable
+}
+
+/// One detected musical pitch quantized to 12-TET (`A4 = 440 Hz`).
+@derive(Copy, Eq, Show)
+pub struct DetectedNote {
+    pub pc: u64
+    pub octave: i32
+    pub cents: i32
+    pub hz_tenths: u32
+}
+
+/// Output produced by feeding new audio samples into [[PitchTracker]].
+@derive(Copy, Eq, Show)
+pub struct MicFrame {
+    pub level_pct: u8
+    pub hold_pct: u8
+    pub detected: Option<DetectedNote>
+    pub triggered_pc: Option<u64>
+}
+
+/// Combined status and analysis frame returned by [[MicCapture.poll]].
+@derive(Copy, Eq, Show)
+pub struct MicPollResult {
+    pub status: MicStatus
+    pub frame: MicFrame
+}
+
+/// Quantizes a fundamental frequency in Hz (`MIC_MIN_HZ..=MIC_MAX_HZ`) to the nearest pitch class,
+/// octave, cents deviation (`-50..=50`), and frequency rounded to tenths of a Hz.
+pub fn hz_to_detected_note(hz: f32) -> Option<DetectedNote> {
+    if !std.f32.is_finite(hz) || hz < MIC_MIN_HZ || hz > MIC_MAX_HZ {
+        return .None
+    }
+    let midi_f = 69.0 + 12.0 * std.f32.log2(hz / 440.0)
+    let midi_r = std.f32.round(midi_f)
+    let midi = midi_r.to_i32()
+    let raw_cents = std.f32.round((midi_f - midi_r) * 100.0).to_i32()
+    let cents: i32 = if raw_cents < -50i32 {
+        -50i32
+    } else if raw_cents > 50i32 {
+        50i32
+    } else {
+        raw_cents
+    }
+    let rem = ((midi % 12i32) + 12i32) % 12i32
+    let pc = rem.to_u64()
+    let octave = (midi - rem) / 12i32 - 1i32
+    let hz_tenths = (hz * 10.0 + 0.5).to_u32()
+    .Some(DetectedNote { pc, octave, cents, hz_tenths })
+}
+
+/// Formats a detected pitch in Finnish notation (for example `"G3 · 196 Hz (+3c)"`).
+pub fn format_detected_note(n: DetectedNote) -> str {
+    let whole_hz = (n.hz_tenths + 5u32) / 10u32
+    let cents_str: str = if n.cents > 0i32 {
+        "+${n.cents}c"
+    } else if n.cents < 0i32 {
+        "${n.cents}c"
+    } else {
+        "0c"
+    }
+    "${pc_label(n.pc, false)}${n.octave} · ${whole_hz} Hz (${cents_str})"
+}
+
+/// Decodes raw little-endian signed 16-bit mono PCM bytes into normalized `[-1.0, 1.0]` samples,
+/// preserving an unpaired trailing byte across chunk boundaries via `carry`.
+pub fn decode_s16le_mono(bytes: [u8], mut carry: Option<u8>, mut out: Vec<f32>) {
+    let n = bytes.len()
+    let i: u64 = 0u64
+    if carry is .Some(lo) {
+        if n == 0u64 { return }
+        let hi = bytes[0u64]
+        let u: u16 = lo.to_u16() | (hi.to_u16() << 8u16)
+        let s: i16 = u.to_i16()
+        out.push(s.to_f32() / 32768.0)
+        carry = .None
+        i = 1u64
+    }
+    while i + 1u64 < n {
+        let lo = bytes[i]
+        let hi = bytes[i + 1u64]
+        let u: u16 = lo.to_u16() | (hi.to_u16() << 8u16)
+        let s: i16 = u.to_i16()
+        out.push(s.to_f32() / 32768.0)
+        i += 2u64
+    }
+    if i < n {
+        carry = .Some(bytes[i])
+    }
+}
+
+priv fn shift_drop_front(mut buf: Vec<f32>, drop: u64) {
+    let len = buf.len()
+    if drop >= len {
+        buf.truncate(0u64)
+        return
+    }
+    let keep = len - drop
+    for i in 0..keep {
+        buf[i] = buf[i + drop]
+    }
+    buf.truncate(keep)
+}
+
+/// Stateful pure-Blood YIN pitch tracker with RMS noise gate, stability debounce,
+/// onset-based re-arming, and echo-mute gating.
+pub struct PitchTracker {
+    priv yin: audio.YinDetector
+    priv buf: Vec<f32>
+    priv span: u64
+    priv level_pct: u8
+    priv prev_rms: f32
+    priv cand_pc: Option<u64>
+    priv cand_count: u64
+    priv locked_pc: Option<u64>
+    priv mute_until_ns: u64
+    priv last_detected: Option<DetectedNote>
+}
+
+/// Creates a new tracker configured for `MIC_SAMPLE_RATE` and guitar/treble range.
+pub fn PitchTracker.new() -> PitchTracker {
+    let yin = audio.YinDetector.new(MIC_SAMPLE_RATE, MIC_MIN_HZ, MIC_MAX_HZ, MIC_WINDOW)
+    let span = yin.span()
+    PitchTracker {
+        yin
+        buf: Vec.with_capacity<f32>(span + MIC_HOP * 4u64)
+        span
+        level_pct: 0u8
+        prev_rms: 0.0
+        cand_pc: .None
+        cand_count: 0u64
+        locked_pc: .None
+        mute_until_ns: 0u64
+        last_detected: .None
+    }
+}
+
+/// Clears buffered samples and resets pitch lock/debounce state.
+pub fn PitchTracker.reset(mut t: PitchTracker) {
+    t.buf.truncate(0u64)
+    t.level_pct = 0u8
+    t.prev_rms = 0.0
+    t.cand_pc = .None
+    t.cand_count = 0u64
+    t.locked_pc = .None
+    t.mute_until_ns = 0u64
+    t.last_detected = .None
+}
+
+/// Suppresses pitch detection until monotonic timestamp `deadline_ns` (extends existing deadline).
+pub fn PitchTracker.mute_until(mut t: PitchTracker, deadline_ns: u64) {
+    if deadline_ns > t.mute_until_ns {
+        t.mute_until_ns = deadline_ns
+    }
+    t.cand_pc = .None
+    t.cand_count = 0u64
+    t.last_detected = .None
+}
+
+/// True when the echo-suppression window is still active at `now_ns`.
+pub fn PitchTracker.is_muted(t: PitchTracker, now_ns: u64) -> bool {
+    now_ns < t.mute_until_ns
+}
+
+/// Feeds new mono `f32` samples at monotonic time `now_ns` and returns the latest level,
+/// detected pitch reading, and at most one newly stabilized pitch-class trigger.
+pub fn PitchTracker.push_samples(mut t: PitchTracker, samples: [f32], now_ns: u64) -> MicFrame {
+    for i in 0..samples.len() {
+        t.buf.push(samples[i])
+    }
+    let max_backlog = t.span + MIC_HOP * 8u64
+    let keep_backlog = t.span + MIC_HOP * 2u64
+    if t.buf.len() > max_backlog {
+        shift_drop_front(mut t.buf, t.buf.len() - keep_backlog)
+    }
+
+    let triggered_pc: Option<u64> = .None
+    while t.buf.len() >= t.span {
+        let rms_start = if t.span > MIC_WINDOW { t.span - MIC_WINDOW } else { 0u64 }
+        let sum_sq: f32 = 0.0
+        for j in rms_start..t.span {
+            let s = t.buf[j]
+            sum_sq += s * s
+        }
+        let rms = std.f32.sqrt(sum_sq / MIC_WINDOW.to_f32())
+        let scaled = rms * 550.0
+        let clamped_pct: f32 = if scaled < 0.0 {
+            0.0
+        } else if scaled > 100.0 {
+            100.0
+        } else {
+            scaled
+        }
+        let target_pct = clamped_pct.to_u8()
+        if target_pct >= t.level_pct {
+            t.level_pct = target_pct
+        } else {
+            let dec = (t.level_pct.to_f32() * 0.72 + clamped_pct * 0.28).to_u8()
+            t.level_pct = dec
+        }
+
+        if now_ns < t.mute_until_ns {
+            t.cand_pc = .None
+            t.cand_count = 0u64
+            t.last_detected = .None
+            t.prev_rms = rms
+            shift_drop_front(mut t.buf, MIC_HOP)
+            continue
+        }
+
+        if rms < MIC_RMS_RELEASE {
+            t.locked_pc = .None
+            t.cand_pc = .None
+            t.cand_count = 0u64
+            t.last_detected = .None
+        } else if rms >= MIC_RMS_GATE {
+            if t.locked_pc is .Some(_) && t.prev_rms > 0.0 && rms > t.prev_rms * MIC_ONSET_RATIO && rms > MIC_RMS_GATE * 1.3 {
+                t.locked_pc = .None
+                t.cand_pc = .None
+                t.cand_count = 0u64
+            }
+            let reading_opt = t.yin.detect(t.buf.view_of())
+            let accepted: Option<DetectedNote> = match reading_opt {
+                .Some(reading) => {
+                    if reading.clarity >= MIC_MIN_CLARITY {
+                        match hz_to_detected_note(reading.hz) {
+                            .Some(note) => {
+                                if note.cents >= -MIC_MAX_CENTS && note.cents <= MIC_MAX_CENTS {
+                                    .Some(note)
+                                } else {
+                                    .None
+                                }
+                            }
+                            .None => .None
+                        }
+                    } else {
+                        .None
+                    }
+                }
+                .None => .None
+            }
+            match accepted {
+                .Some(note) => {
+                    t.last_detected = .Some(note)
+                    if t.locked_pc != .Some(note.pc) {
+                        if t.cand_pc == .Some(note.pc) {
+                            t.cand_count += 1u64
+                        } else {
+                            t.cand_pc = .Some(note.pc)
+                            t.cand_count = 1u64
+                        }
+                        if t.cand_count >= MIC_STABLE_HOPS {
+                            if triggered_pc is .None {
+                                triggered_pc = .Some(note.pc)
+                            }
+                            t.locked_pc = .Some(note.pc)
+                            t.cand_pc = .None
+                            t.cand_count = 0u64
+                        }
+                    }
+                }
+                .None => {
+                    t.cand_pc = .None
+                    t.cand_count = 0u64
+                }
+            }
+        } else {
+            t.cand_pc = .None
+            t.cand_count = 0u64
+            t.last_detected = .None
+        }
+
+        t.prev_rms = rms
+        shift_drop_front(mut t.buf, MIC_HOP)
+    }
+
+    let hold_pct: u8 = if triggered_pc is .Some(_) {
+        100u8
+    } else if t.cand_count > 0u64 {
+        let pct = (t.cand_count * 100u64) / MIC_STABLE_HOPS
+        if pct > 100u64 { 100u8 } else { pct.to_u8() }
+    } else {
+        0u8
+    }
+
+    MicFrame {
+        level_pct: t.level_pct
+        hold_pct
+        detected: t.last_detected
+        triggered_pc
+    }
+}
+
+/// Returns OS-appropriate raw mono `s16le` microphone capture command candidates in preference order.
+/// `target_os`: `0` = Linux, `1` = macOS, `2` = Windows.
+pub fn mic_commands(target_os: u8) -> Vec<std.sys.Command> {
+    let out: Vec<std.sys.Command> = []
+    if target_os == 0u8 {
+        let pw = std.sys.command("pw-record")
+        std.sys.arg(mut pw, "--raw")
+        std.sys.arg(mut pw, "--format")
+        std.sys.arg(mut pw, "s16")
+        std.sys.arg(mut pw, "--rate")
+        std.sys.arg(mut pw, "22050")
+        std.sys.arg(mut pw, "--channels")
+        std.sys.arg(mut pw, "1")
+        std.sys.arg(mut pw, "--latency")
+        std.sys.arg(mut pw, "25ms")
+        std.sys.arg(mut pw, "-")
+        out.push(move pw)
+
+        let pa = std.sys.command("parec")
+        std.sys.arg(mut pa, "--raw")
+        std.sys.arg(mut pa, "--format=s16le")
+        std.sys.arg(mut pa, "--rate=22050")
+        std.sys.arg(mut pa, "--channels=1")
+        std.sys.arg(mut pa, "--latency-msec=25")
+        out.push(move pa)
+
+        let ar = std.sys.command("arecord")
+        std.sys.arg(mut ar, "-q")
+        std.sys.arg(mut ar, "-t")
+        std.sys.arg(mut ar, "raw")
+        std.sys.arg(mut ar, "-f")
+        std.sys.arg(mut ar, "S16_LE")
+        std.sys.arg(mut ar, "-r")
+        std.sys.arg(mut ar, "22050")
+        std.sys.arg(mut ar, "-c")
+        std.sys.arg(mut ar, "1")
+        out.push(move ar)
+    } else if target_os == 1u8 {
+        let ff = std.sys.command("ffmpeg")
+        std.sys.arg(mut ff, "-hide_banner")
+        std.sys.arg(mut ff, "-loglevel")
+        std.sys.arg(mut ff, "error")
+        std.sys.arg(mut ff, "-f")
+        std.sys.arg(mut ff, "avfoundation")
+        std.sys.arg(mut ff, "-i")
+        std.sys.arg(mut ff, ":0")
+        std.sys.arg(mut ff, "-ac")
+        std.sys.arg(mut ff, "1")
+        std.sys.arg(mut ff, "-ar")
+        std.sys.arg(mut ff, "22050")
+        std.sys.arg(mut ff, "-f")
+        std.sys.arg(mut ff, "s16le")
+        std.sys.arg(mut ff, "pipe:1")
+        out.push(move ff)
+    } else if target_os == 2u8 {
+        let ff = std.sys.command("ffmpeg")
+        std.sys.arg(mut ff, "-hide_banner")
+        std.sys.arg(mut ff, "-loglevel")
+        std.sys.arg(mut ff, "error")
+        std.sys.arg(mut ff, "-f")
+        std.sys.arg(mut ff, "dshow")
+        std.sys.arg(mut ff, "-i")
+        std.sys.arg(mut ff, "audio=default")
+        std.sys.arg(mut ff, "-ac")
+        std.sys.arg(mut ff, "1")
+        std.sys.arg(mut ff, "-ar")
+        std.sys.arg(mut ff, "22050")
+        std.sys.arg(mut ff, "-f")
+        std.sys.arg(mut ff, "s16le")
+        std.sys.arg(mut ff, "pipe:1")
+        out.push(move ff)
+    }
+    out
+}
+
+/// Non-blocking streaming microphone capture backed by an OS recorder child process and
+/// [[PitchTracker]]. Must be consumed by [[MicCapture.close]] (for example via `defer`).
+pub struct MicCapture {
+    priv child: Option<std.sys.IoChild>
+    priv status: MicStatus
+    priv cand_idx: u64
+    priv got_any_bytes: bool
+    priv raw: std.bytes.Bytes
+    priv pcm: Vec<f32>
+    priv carry: Option<u8>
+    priv tracker: PitchTracker
+}
+
+/// Creates a stopped microphone capture instance.
+pub fn MicCapture.new() -> MicCapture {
+    MicCapture {
+        child: .None
+        status: .Off
+        cand_idx: 0u64
+        got_any_bytes: false
+        raw: std.bytes.Bytes.with_capacity(4096u64)
+        pcm: Vec.with_capacity<f32>(2048u64)
+        carry: .None
+        tracker: PitchTracker.new()
+    }
+}
+
+/// True when a recorder subprocess is currently running.
+pub fn MicCapture.is_running(m: MicCapture) -> bool {
+    m.child is .Some(_)
+}
+
+/// Latest reported microphone state.
+pub fn MicCapture.status(m: MicCapture) -> MicStatus {
+    m.status
+}
+
+priv fn MicCapture.spawn_from(mut m: MicCapture, start_idx: u64) -> bool needs { std.sys.Process } {
+    let opts = std.sys.SpawnOptions {
+        stdin: .Null
+        stdout: .Capture
+        stderr: .Null
+        own_group: true
+        reset_sigpipe: true
+    }
+    let cmds = mic_commands(std.os.target_os())
+    let idx = start_idx
+    while idx < cmds.len() {
+        let spawned = try {
+            std.sys.spawn_io(cmds[idx], opts)?
+        } catch {
+            std.sys.IoError { .. } => {
+                idx += 1u64
+                continue
+            }
+        }
+        let old = std.mem.replace(mut m.child, .Some(move spawned))
+        match move old {
+            .Some(c) => std.sys.IoChild.abort(move c)
+            .None => {}
+        }
+        m.cand_idx = idx
+        m.got_any_bytes = false
+        m.carry = .None
+        m.raw.clear()
+        m.pcm.truncate(0u64)
+        m.tracker.reset()
+        m.status = .Listening
+        return true
+    }
+    m.status = .Unavailable
+    false
+}
+
+/// Starts capturing from the first available OS microphone command.
+pub fn MicCapture.start(mut m: MicCapture) -> bool needs { std.sys.Process } {
+    m.stop()
+    m.spawn_from(0u64)
+}
+
+/// Stops and reaps the active recorder subprocess and resets pitch tracking state.
+pub fn MicCapture.stop(mut m: MicCapture) needs { std.sys.Process } {
+    let prev = std.mem.replace(mut m.child, .None)
+    match move prev {
+        .Some(c) => std.sys.IoChild.abort(move c)
+        .None => {}
+    }
+    m.cand_idx = 0u64
+    m.got_any_bytes = false
+    m.carry = .None
+    m.raw.clear()
+    m.pcm.truncate(0u64)
+    m.tracker.reset()
+    m.status = .Off
+}
+
+/// Stops any active capture subprocess and consumes the linear handle.
+pub fn MicCapture.close(move m: MicCapture) needs { std.sys.Process } {
+    let MicCapture { child, status: _, cand_idx: _, got_any_bytes: _, raw: _, pcm: _, carry: _, tracker: _ } = move m
+    match move child {
+        .Some(c) => std.sys.IoChild.abort(move c)
+        .None => {}
+    }
+}
+
+/// Suppresses pitch detection until monotonic timestamp `deadline_ns` for echo avoidance.
+pub fn MicCapture.mute_until(mut m: MicCapture, deadline_ns: u64) {
+    m.tracker.mute_until(deadline_ns)
+}
+
+/// Drains available PCM bytes without blocking, runs YIN pitch tracking, and returns the latest state.
+pub fn MicCapture.poll(mut m: MicCapture, now_ns: u64) -> MicPollResult needs { std.sys.Process } {
+    let empty_frame = MicFrame { level_pct: 0u8, hold_pct: 0u8, detected: .None, triggered_pc: .None }
+    if !(m.child is .Some(_)) {
+        return MicPollResult { status: m.status, frame: empty_frame }
+    }
+
+    let hit_eof = false
+    let reads: u64 = 0u64
+    let taken = std.mem.replace(mut m.child, .None)
+    match move taken {
+        .Some(c) => {
+            let keep = true
+            while reads < MIC_MAX_READS && m.raw.len() < MIC_READ_CAP_BYTES {
+                reads += 1u64
+                let got_res: std.Result<u64, std.sys.IoKind> = try {
+                    let n = std.sys.IoChild.read_stdout_within(mut c, mut m.raw, 0u64)?
+                    .Ok(n)
+                } catch {
+                    std.sys.IoError { kind, .. } => .Err(kind)
+                }
+                match got_res {
+                    .Ok(n) => {
+                        if n == 0u64 {
+                            hit_eof = true
+                            keep = false
+                            break
+                        }
+                        m.got_any_bytes = true
+                    }
+                    .Err(kind) => {
+                        if kind == std.sys.IoKind.TimedOut {
+                            break
+                        }
+                        hit_eof = true
+                        keep = false
+                        break
+                    }
+                }
+            }
+            if keep {
+                let old = std.mem.replace(mut m.child, .Some(move c))
+                match move old {
+                    .Some(prev) => std.sys.IoChild.abort(move prev)
+                    .None => {}
+                }
+            } else {
+                std.sys.IoChild.abort(move c)
+            }
+        }
+        .None => {}
+    }
+
+    if hit_eof {
+        if !m.got_any_bytes {
+            let _ = m.spawn_from(m.cand_idx + 1u64)
+            return MicPollResult { status: m.status, frame: empty_frame }
+        }
+        m.tracker.reset()
+        m.raw.clear()
+        m.pcm.truncate(0u64)
+        m.carry = .None
+        m.status = .Unavailable
+        return MicPollResult { status: .Unavailable, frame: empty_frame }
+    }
+
+    m.pcm.truncate(0u64)
+    if m.raw.len() > 0u64 {
+        decode_s16le_mono(m.raw.view_of(), mut m.carry, mut m.pcm)
+        m.raw.clear()
+    }
+    let frame = m.tracker.push_samples(m.pcm.view_of(), now_ns)
+    m.status = if m.tracker.is_muted(now_ns) { .MutedEcho } else { .Listening }
+    MicPollResult { status: m.status, frame }
+}

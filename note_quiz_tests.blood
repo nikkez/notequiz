@@ -1,0 +1,815 @@
+/// Unit, adaptive stats, guided-run pedagogy, canvas, and headless UI tests for `note_quiz`.
+namespace note_quiz
+
+priv fn step_on(mut scene: ui.Scene<Msg>, mut s: State, move msg: Msg, now_ns: u64) {
+    ui.dispatch_with(
+        mut scene,
+        mut s,
+        move msg,
+        draw,
+        |mut st, move m, move c| { on_at_cmds(mut st, move m, mut c, now_ns); move c },
+    )
+}
+
+test "is_correct_pc, pc_label, and landmark_hint cover all 13 notes and chromatics" {
+    let expected: [u64; 13] = [0u64, 2u64, 4u64, 5u64, 7u64, 9u64, 11u64, 0u64, 2u64, 4u64, 5u64, 7u64, 9u64]
+    for step in 0..NOTE_COUNT {
+        assert is_correct_pc(step, expected[step])
+        assert !landmark_hint(step).is_empty()
+        for pc in 0..CHROMATIC_COUNT {
+            if pc != expected[step] {
+                assert !is_correct_pc(step, pc)
+            }
+        }
+        assert !is_correct_pc(step, CHROMATIC_COUNT)
+    }
+    assert !is_correct_pc(NOTE_COUNT, 0u64)
+    assert pc_label(0u64, false) == "C"
+    assert pc_label(1u64, false) == "C#"
+    assert pc_label(3u64, false) == "D#"
+    assert pc_label(7u64, false) == "G"
+    assert pc_label(11u64, false) == "H"
+    assert pc_label(11u64, true) == "B"
+    assert note_short_label(0u64) == "C4"
+    assert note_short_label(6u64) == "H4"
+    assert note_short_label(12u64) == "A5"
+}
+
+test "elapsed_ms and reaction-time formatters clamp and format cleanly" {
+    assert elapsed_ms(5_000_000_000u64, 4_000_000_000u64) == 1u64
+    assert elapsed_ms(1_000_000_000u64, 1_000_200_000u64) == 1u64
+    assert elapsed_ms(1_000_000_000u64, 1_750_000_000u64) == 750u64
+    assert elapsed_ms(0u64, 25_000_000_000u64) == MAX_RT_MS
+
+    assert format_rt(0u64) == "0 ms"
+    assert format_rt(742u64) == "742 ms"
+    assert format_rt(1000u64) == "1.00 s"
+    assert format_rt(1424u64) == "1.42 s"
+    assert format_rt(1425u64) == "1.43 s"
+
+    assert format_rt_short(640u64) == "0.6s"
+    assert format_rt_short(1250u64) == "1.3s"
+    assert format_rt_short(12_000u64) == "9.9s"
+}
+
+test "build_guided_run_for_level produces valid runs strictly inside every level" {
+    let rng = std.rand.seeded(777u64)
+    for lvl in 0..=LEVEL_FREE {
+        for _ in 0..4u64 {
+            for target in 0..NOTE_COUNT {
+                if !level_contains_step(lvl, target) { continue }
+                let run = build_guided_run_for_level(mut rng, target, lvl)
+                assert run.len >= 3u64 && run.len <= MAX_RUN_LEN
+                assert run.dir is .Ascending || run.dir is .Descending
+                let contains_target = false
+                for i in 0..run.len {
+                    let st = run.notes[i]
+                    assert level_contains_step(lvl, st)
+                    if st == target { contains_target = true }
+                    if i + 1u64 < run.len {
+                        let nxt = run.notes[i + 1u64]
+                        if run.dir is .Ascending {
+                            assert nxt > st
+                            if lvl > 0u64 { assert nxt == st + 1u64 }
+                        } else {
+                            assert st > nxt
+                            if lvl > 0u64 { assert st == nxt + 1u64 }
+                        }
+                    }
+                }
+                assert contains_target
+            }
+        }
+    }
+}
+
+test "NoteStats tracks EMA speed, mastery transitions, and hardest summary" {
+    let stats = empty_stats()
+    assert stats[0u64].mastery() is .Unseen
+    assert hardest_notes_summary_for_level(stats, LEVEL_FREE) == ""
+
+    let fast = stats[4u64]
+    fast.record_hit(600u64)
+    fast.record_hit(550u64)
+    stats[4u64] = fast
+    assert stats[4u64].mastery() is .Mastered
+    assert stats[4u64].weight() <= 25u64
+    assert hardest_notes_summary_for_level(stats, LEVEL_FREE) == "Kaikki harjoitellut hallussa!"
+
+    let hard = stats[12u64]
+    hard.record_miss()
+    hard.record_miss()
+    hard.record_hit(2800u64)
+    stats[12u64] = hard
+    assert stats[12u64].mastery() is .Hard
+    assert stats[12u64].weight() >= 65u64
+    assert stats[12u64].weight() > stats[4u64].weight() * 4u64
+    assert hardest_notes_summary_for_level(stats, LEVEL_FREE) == "Harjoiteltavat: A5"
+    // Level 0 summary ignores A5 because A5 is outside Level 0.
+    assert hardest_notes_summary_for_level(stats, 0u64) == "Kaikki harjoitellut hallussa!"
+
+    let w_before = hard.weight()
+    let ema_before = hard.ema_ms
+    for _ in 0..8u64 {
+        hard.record_hit(500u64)
+    }
+    assert hard.ema_ms < ema_before
+    assert hard.weight() < w_before
+}
+
+test "pick_adaptive_note_for_level strongly prioritizes hard notes and obeys level pools" {
+    let stats = empty_stats()
+    for step in 0..12u64 {
+        let st = stats[step]
+        st.record_hit(600u64)
+        stats[step] = st
+    }
+    let hard = stats[12u64]
+    hard.record_miss()
+    hard.record_miss()
+    hard.record_hit(2800u64)
+    stats[12u64] = hard
+
+    let rng = std.rand.seeded(98765u64)
+    let cur: u64 = 4u64
+    let prev: Option<u64> = .None
+    let a5_picks: u64 = 0u64
+    for _ in 0..200u64 {
+        let nxt = pick_adaptive_note_for_level(mut rng, stats, LEVEL_FREE, cur, prev)
+        assert nxt < NOTE_COUNT
+        assert nxt != cur
+        if nxt == 12u64 { a5_picks += 1u64 }
+        prev = .Some(cur)
+        cur = nxt
+    }
+    assert a5_picks >= 35u64
+
+    // Level 0 picks strictly from {0, 4, 7, 10}.
+    for _ in 0..40u64 {
+        let nxt = pick_adaptive_note_for_level(mut rng, stats, 0u64, cur, prev)
+        assert level_contains_step(0u64, nxt)
+        prev = .Some(cur)
+        cur = nxt
+    }
+}
+
+test "paint_staff renders 4-note run, landmark guides, and halo arcs without overflow" {
+    let bounds = ui.Rect.new(0.0, 0.0, STAFF_W, STAFF_H)
+    let idle = StaffEffect { kind: .None, progress: 1.0 }
+
+    let c_single = ui.canvas.Ctx.new(bounds, 0u64)
+    paint_staff(single_prompt(4u64), 0u64, idle, false, mut c_single)
+    let single_strokes = c_single.len()
+    assert single_strokes > 0u64
+    assert c_single.dropped() == 0u64
+
+    let c_guided = ui.canvas.Ctx.new(bounds, 0u64)
+    paint_staff(single_prompt(4u64), 0u64, idle, true, mut c_guided)
+    assert c_guided.len() > single_strokes
+    assert c_guided.dropped() == 0u64
+
+    let run = NotePrompt { notes: [0u64, 1u64, 2u64, 3u64], len: 4u64, dir: .Ascending }
+    let c_run = ui.canvas.Ctx.new(bounds, 0u64)
+    paint_staff(run, 2u64, StaffEffect { kind: .Correct, progress: 0.35 }, true, mut c_run)
+    assert c_run.len() > c_guided.len()
+    assert c_run.tri_len() <= ui.canvas.CTX_TRIS
+    assert c_run.dropped() == 0u64
+}
+
+test "guided runs, relational hints, struggle rescue, guides toggle, and timing stats work together" {
+    let s = init_state(42u64, 1_000_000_000u64)
+    s.active_level = LEVEL_FREE
+    s.prompt = single_prompt(12u64) // A5 (ledger line above)
+    s.cursor = 0u64
+    let scene = ui.Scene.open<Msg>(64, 590.0, 700.0)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+
+    // Press 'k' to toggle landmark guides on and off.
+    scene.input_with(
+        mut s,
+        ui.Input.Key { key: ui.KeyIn.Char { ch: 'k' }, mods: ui.Mods {} },
+        draw,
+        |mut st, move m, move c| { on_at_cmds(mut st, move m, mut c, 1_100_000_000u64); move c },
+    )
+    assert s.show_guides
+    step_on(mut scene, mut s, .ToggleGuides, 1_200_000_000u64)
+    assert !s.show_guides
+
+    // Two misses on A5 show landmark hint and queue struggle rescue run.
+    step_on(mut scene, mut s, .Guess { pc: 0u64, pressed_b: false }, 1_500_000_000u64)
+    assert s.misses_this_note == 1u64
+    match s.flash {
+        .Wrong { hint, .. } => assert hint.contains("F-viivalta")
+        _ => assert false
+    }
+    step_on(mut scene, mut s, .Guess { pc: 2u64, pressed_b: false }, 2_000_000_000u64)
+    assert s.misses_this_note == 2u64
+
+    // Solving A5 after 2 misses queues rescue_target = Some(12), launching a guided run containing A5.
+    step_on(mut scene, mut s, .Guess { pc: 9u64, pressed_b: false }, 2_800_000_000u64)
+    assert s.rescue_target == .Some(12u64)
+    step_on(mut scene, mut s, .Advance(s.effect_gen), 3_300_000_000u64)
+    assert s.prompt.len >= 3u64
+    assert s.cursor == 0u64
+    let has_a5 = false
+    for i in 0..s.prompt.len {
+        if s.prompt.notes[i] == 12u64 { has_a5 = true }
+    }
+    assert has_a5
+
+    // Solve note 0 in the run -> cursor advances to 1.
+    let first_pc = step_to_pc(s.active_step())
+    step_on(mut scene, mut s, .Guess { pc: first_pc, pressed_b: false }, 4_000_000_000u64)
+    step_on(mut scene, mut s, .Advance(s.effect_gen), 4_240_000_000u64)
+    assert s.cursor == 1u64
+
+    // Wrong guess at cursor 1 inside a run produces a relational step hint.
+    let wrong_pc = (step_to_pc(s.active_step()) + 3u64) % CHROMATIC_COUNT
+    step_on(mut scene, mut s, .Guess { pc: wrong_pc, pressed_b: false }, 4_700_000_000u64)
+    match s.flash {
+        .Wrong { hint, .. } => assert hint.contains("askel")
+        _ => assert false
+    }
+
+    // Pressing 'r' starts a fresh guided run through the hardest note.
+    scene.input_with(
+        mut s,
+        ui.Input.Key { key: ui.KeyIn.Char { ch: 'r' }, mods: ui.Mods {} },
+        draw,
+        |mut st, move m, move c| { on_at_cmds(mut st, move m, mut c, 5_000_000_000u64); move c },
+    )
+    assert s.prompt.len >= 3u64
+    assert s.cursor == 0u64
+
+    // Render guided run frame cleanly with guides enabled.
+    s.show_guides = true
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+
+    // ResetStats clears counters and returns to a single note.
+    step_on(mut scene, mut s, .ResetStats, 6_000_000_000u64)
+    assert s.correct == 0u64
+    assert s.prompt.len == 1u64
+    assert s.cursor == 0u64
+    assert s.rescue_target is .None
+}
+
+test "resolve_stats_path_from respects XDG_DATA_HOME, HOME, and LOCALAPPDATA precedence" {
+    assert resolve_stats_path_from(.Some("/xdg"), .Some("/home/u"), .Some("/lad"))
+        == .Some("/xdg/note_quiz/stats.json")
+    assert resolve_stats_path_from(.Some(""), .Some("/home/u"), .Some("/lad"))
+        == .Some("/home/u/.local/share/note_quiz/stats.json")
+    assert resolve_stats_path_from(.None, .None, .Some("/lad"))
+        == .Some("/lad/note_quiz/stats.json")
+    assert resolve_stats_path_from(.None, .Some(""), .None) is .None
+}
+
+test "save_stats_to and load_stats_from round-trip atomically and reject bad files" {
+    provide { std.sys.MemFs } {
+        let path = "/tmp/data/note_quiz/stats.json"
+        assert load_stats_from(path) is .None
+
+        let s = init_state(123u64, 100u64)
+        s.correct = 5u64
+        s.attempts = 7u64
+        s.streak = 3u64
+        s.best_streak = 4u64
+        s.total_solved_ms = 4200u64
+        s.best_rt_ms = 610u64
+        s.show_guides = true
+        let g4 = s.stats[4u64]
+        g4.record_hit(700u64)
+        g4.record_hit(900u64)
+        s.stats[4u64] = g4
+        let a5 = s.stats[12u64]
+        a5.record_miss()
+        a5.record_skip()
+        s.stats[12u64] = a5
+
+        assert save_stats_to(path, s)
+        assert std.sys.Fs.exists(path)?
+        assert !std.sys.Fs.exists("${path}.tmp")?
+
+        let .Some(loaded) = load_stats_from(path) else { assert false; return }
+        assert loaded.schema_version == STATS_SCHEMA_VERSION
+        assert loaded.notes.len() == NOTE_COUNT
+
+        let fresh = init_state(456u64, 200u64)
+        apply_saved_stats(mut fresh, loaded)
+        assert fresh.correct == 5u64
+        assert fresh.attempts == 7u64
+        assert fresh.streak == 3u64
+        assert fresh.best_streak == 4u64
+        assert fresh.total_solved_ms == 4200u64
+        assert fresh.best_rt_ms == 610u64
+        assert fresh.show_guides
+        assert fresh.stats[4u64].hits == 2u64
+        assert fresh.stats[4u64].best_ms == 700u64
+        assert fresh.stats[4u64].ema_ms == 770.0
+        assert fresh.stats[12u64].misses == 1u64
+        assert fresh.stats[12u64].skips == 1u64
+
+        // ResetStats followed by save persists zeroed stats.
+        let scene = ui.Scene.open<Msg>(64, 560.0, 600.0)
+        step_on(mut scene, mut fresh, .ResetStats, 300u64)
+        assert save_stats_to(path, fresh)
+        let .Some(after_reset) = load_stats_from(path) else { assert false; return }
+        assert after_reset.correct == 0u64
+        assert after_reset.attempts == 0u64
+        assert after_reset.notes[4u64].hits == 0u64
+
+        // Corrupted JSON and mismatched schema_version are rejected safely.
+        let _ = try { std.sys.write_text(path, "{not valid json")?; true } catch { std.sys.IoError { .. } => false }
+        assert load_stats_from(path) is .None
+
+        let _ = try { std.sys.write_text(path, "{\"schema_version\":99,\"notes\":[]}")?; true } catch { std.sys.IoError { .. } => false }
+        assert load_stats_from(path) is .None
+    }
+}
+
+test "note_freq_hz and render_note_wav produce valid ascending PCM16 WAV tones" {
+    let prev: f32 = 0.0
+    for step in 0..NOTE_COUNT {
+        let f = note_freq_hz(step)
+        assert f > prev
+        prev = f
+    }
+    assert note_freq_hz(5u64) == 440.0
+    assert note_freq_hz(12u64) == 880.0
+
+    let sample_steps: [u64; 3] = [0u64, 5u64, 12u64]
+    for i in 0..3u64 {
+        let wav = render_note_wav(sample_steps[i])?
+        assert wav.len() > 40_000u64
+        assert wav[0u64] == 'R' && wav[1u64] == 'I' && wav[2u64] == 'F' && wav[3u64] == 'F'
+        assert wav[8u64] == 'W' && wav[9u64] == 'A' && wav[10u64] == 'V' && wav[11u64] == 'E'
+    }
+}
+
+test "resolve_sound_cache_dir_from, ensure_note_wavs, and player_commands are cross-platform" {
+    assert resolve_sound_cache_dir_from(.Some("/xc"), .Some("/home/u"), .Some("/lad"))
+        == .Some("/xc/note_quiz/tones_v1")
+    assert resolve_sound_cache_dir_from(.Some(""), .Some("/home/u"), .Some("/lad"))
+        == .Some("/home/u/.cache/note_quiz/tones_v1")
+    assert resolve_sound_cache_dir_from(.None, .None, .Some("/lad"))
+        == .Some("/lad/note_quiz/tones_v1")
+    assert resolve_sound_cache_dir_from(.None, .Some(""), .None) is .None
+
+    let linux_cmds = player_commands(0u8, "/tmp/n.wav")
+    assert linux_cmds.len() == 3u64
+    assert linux_cmds[0u64].program == "pw-play"
+    assert linux_cmds[1u64].program == "paplay"
+    assert linux_cmds[2u64].program == "aplay"
+
+    let mac_cmds = player_commands(1u8, "/tmp/n.wav")
+    assert mac_cmds.len() == 1u64
+    assert mac_cmds[0u64].program == "afplay"
+
+    let win_cmds = player_commands(2u8, "C:\\Users\\O'Neil\\n.wav")
+    assert win_cmds.len() == 1u64
+    assert win_cmds[0u64].program == "powershell"
+    assert win_cmds[0u64].args[5u64].contains("O''Neil")
+
+    assert player_commands(3u8, "/tmp/n.wav").len() == 0u64
+
+    provide { std.sys.MemFs } {
+        let dir = "/tmp/cache/note_quiz/tones_v1"
+        let paths = ensure_note_wavs(dir)
+        assert paths.len() == NOTE_COUNT
+        for step in 0..NOTE_COUNT {
+            assert std.sys.Fs.exists(paths[step])?
+            assert !std.sys.Fs.exists("${paths[step]}.tmp")?
+        }
+        // Re-running reuses all existing cached WAVs.
+        let again = ensure_note_wavs(dir)
+        assert again.len() == NOTE_COUNT
+        assert again[0u64] == paths[0u64]
+    }
+}
+
+test "sound_enabled toggles with M key and persists through save/load" {
+    provide { std.sys.MemFs } {
+        let s = init_state(42u64, 100u64)
+        assert s.sound_enabled
+        let scene = ui.Scene.open<Msg>(64, 590.0, 600.0)
+        let shell = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+
+        scene.input_with(
+            mut s,
+            ui.Input.Key { key: ui.KeyIn.Char { ch: 'm' }, mods: ui.Mods {} },
+            draw,
+            |mut st, move m, move c| { on_at_cmds(mut st, move m, mut c, 200u64); move c },
+        )
+        assert !s.sound_enabled
+
+        let path = "/tmp/data/note_quiz/stats.json"
+        assert save_stats_to(path, s)
+        let .Some(loaded) = load_stats_from(path) else { assert false; return }
+        assert !loaded.sound_enabled
+
+        let restored = init_state(99u64, 300u64)
+        apply_saved_stats(mut restored, loaded)
+        assert !restored.sound_enabled
+    }
+}
+
+test "semitone_freq_hz and nearest_semitone_for_pc cover all 22 chromatic semitones" {
+    let prev: f32 = 0.0
+    for semi in 0..SEMITONE_COUNT {
+        let f = semitone_freq_hz(semi)
+        assert f > prev
+        prev = f
+    }
+    assert semitone_freq_hz(9u64) == 440.0
+    assert semitone_freq_hz(21u64) == 880.0
+
+    assert nearest_semitone_for_pc(0u64, 1u64) == 1u64   // C#4 closest to C4
+    assert nearest_semitone_for_pc(7u64, 1u64) == 13u64  // C#5 closest to C5
+    assert nearest_semitone_for_pc(12u64, 10u64) == 10u64 // A#4 (A#5 out of range)
+    assert nearest_semitone_for_pc(4u64, 5u64) == 5u64   // F4 closest to G4
+    assert nearest_semitone_for_pc(11u64, 5u64) == 17u64 // F5 closest to G5
+}
+
+test "render_wrong_note_wav and ensure_wrong_note_wavs emit all 22 chromatic sour WAVs" {
+    let clean = render_note_wav(4u64)?
+    let wrong = render_wrong_note_wav(step_to_semitone(4u64))?
+    let sharp = render_wrong_note_wav(1u64)?
+    assert wrong.len() > 30_000u64
+    assert sharp.len() == wrong.len()
+    assert wrong[0u64] == 'R' && wrong[1u64] == 'I' && wrong[2u64] == 'F' && wrong[3u64] == 'F'
+    assert wrong[8u64] == 'W' && wrong[9u64] == 'A' && wrong[10u64] == 'V' && wrong[11u64] == 'E'
+    assert wrong.len() != clean.len()
+
+    provide { std.sys.MemFs } {
+        let dir = "/tmp/cache/note_quiz/tones_v1"
+        let paths = ensure_wrong_note_wavs(dir)
+        assert paths.len() == SEMITONE_COUNT
+        for semi in 0..SEMITONE_COUNT {
+            assert std.sys.Fs.exists(paths[semi])?
+            assert !std.sys.Fs.exists("${paths[semi]}.tmp")?
+        }
+    }
+}
+
+test "piano_mode maps A/S/D/F/G/H/J and W/E/T/Y/U, renders keys, and persists" {
+    provide { std.sys.MemFs } {
+        let s = init_state(42u64, 1_000_000_000u64)
+        assert !s.piano_mode
+        s.prompt = single_prompt(0u64) // C4
+        s.cursor = 0u64
+        let scene = ui.Scene.open<Msg>(64, 590.0, 655.0)
+        let shell = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+
+        // Toggle Piano Mode on with 'p'.
+        scene.input_with(
+            mut s,
+            ui.Input.Key { key: ui.KeyIn.Char { ch: 'p' }, mods: ui.Mods {} },
+            draw,
+            |mut st, move m, move c| { on_at_cmds(mut st, move m, mut c, 1_100_000_000u64); move c },
+        )
+        assert s.piano_mode
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+
+        // 'a' solves C4 in Piano Mode.
+        scene.input_with(
+            mut s,
+            ui.Input.Key { key: ui.KeyIn.Char { ch: 'a' }, mods: ui.Mods {} },
+            draw,
+            |mut st, move m, move c| { on_at_cmds(mut st, move m, mut c, 1_400_000_000u64); move c },
+        )
+        assert s.correct == 1u64
+        match s.flash {
+            .Correct { pc, chosen, .. } => { assert pc == 0u64 && chosen == "C" }
+            _ => assert false
+        }
+        step_on(mut scene, mut s, .Advance(s.effect_gen), 2_000_000_000u64)
+
+        // 's' solves D4 in Piano Mode.
+        s.prompt = single_prompt(1u64) // D4
+        s.cursor = 0u64
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        scene.input_with(
+            mut s,
+            ui.Input.Key { key: ui.KeyIn.Char { ch: 's' }, mods: ui.Mods {} },
+            draw,
+            |mut st, move m, move c| { on_at_cmds(mut st, move m, mut c, 2_300_000_000u64); move c },
+        )
+        assert s.correct == 2u64
+        match s.flash {
+            .Correct { pc, chosen, .. } => { assert pc == 2u64 && chosen == "D" }
+            _ => assert false
+        }
+        step_on(mut scene, mut s, .Advance(s.effect_gen), 3_000_000_000u64)
+
+        // 'w' = C# and 'e' = D# trigger chromatic wrong guesses.
+        s.prompt = single_prompt(1u64)
+        s.cursor = 0u64
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        scene.input_with(
+            mut s,
+            ui.Input.Key { key: ui.KeyIn.Char { ch: 'w' }, mods: ui.Mods {} },
+            draw,
+            |mut st, move m, move c| { on_at_cmds(mut st, move m, mut c, 3_300_000_000u64); move c },
+        )
+        match s.flash {
+            .Wrong { pc, chosen, .. } => { assert pc == 1u64 && chosen == "C#" }
+            _ => assert false
+        }
+        scene.input_with(
+            mut s,
+            ui.Input.Key { key: ui.KeyIn.Char { ch: 'e' }, mods: ui.Mods {} },
+            draw,
+            |mut st, move m, move c| { on_at_cmds(mut st, move m, mut c, 3_600_000_000u64); move c },
+        )
+        match s.flash {
+            .Wrong { pc, chosen, .. } => { assert pc == 3u64 && chosen == "D#" }
+            _ => assert false
+        }
+
+        // Render Piano Mode with guides enabled too.
+        s.show_guides = true
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+
+        // Persist piano_mode across save/load.
+        let path = "/tmp/data/note_quiz/stats.json"
+        assert save_stats_to(path, s)
+        let .Some(loaded) = load_stats_from(path) else { assert false; return }
+        assert loaded.piano_mode
+        let restored = init_state(99u64, 4_000_000_000u64)
+        apply_saved_stats(mut restored, loaded)
+        assert restored.piano_mode
+    }
+}
+
+test "skill levels unlock sequentially, play fanfare WAV, and persist across restarts" {
+    let stats = empty_stats()
+    assert level_progress(0u64, stats) == (0u64, 4u64)
+    assert level_progress(1u64, stats) == (0u64, 5u64)
+    assert level_progress(2u64, stats) == (0u64, 9u64)
+    assert level_progress(3u64, stats) == (0u64, 13u64)
+    assert level_progress(4u64, stats) == (0u64, 13u64)
+    assert recompute_unlocked_level(stats, 0u64) == 0u64
+
+    let fanfare = render_fanfare_wav()?
+    assert fanfare.len() > 60_000u64
+    assert fanfare[0u64] == 'R' && fanfare[8u64] == 'W'
+
+    provide { std.sys.MemFs } {
+        let dir = "/tmp/cache/note_quiz/tones_v1"
+        let .Some(fpath) = ensure_fanfare_wav(dir) else { assert false; return }
+        assert std.sys.Fs.exists(fpath)?
+        assert !std.sys.Fs.exists("${fpath}.tmp")?
+
+        let s = init_state(42u64, 1_000_000_000u64)
+        assert s.active_level == 0u64
+        assert s.unlocked_level == 0u64
+        assert level_contains_step(0u64, s.active_step())
+
+        let scene = ui.Scene.open<Msg>(64, 590.0, 700.0)
+        let shell = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+
+        // Pressing '2' while Level 2 is locked keeps active_level at 0.
+        step_on(mut scene, mut s, .SelectLevel(1u64), 1_100_000_000u64)
+        assert s.active_level == 0u64
+
+        // Solve all 4 Level 1 landmarks (0, 4, 7, 10) twice fast to unlock Level 2.
+        let lms: [u64; 4] = [0u64, 4u64, 7u64, 10u64]
+        let t_ns: u64 = 2_000_000_000u64
+        for round in 0..2u64 {
+            for i in 0..4u64 {
+                let st = lms[i]
+                s.prompt = single_prompt(st)
+                s.cursor = 0u64
+                s.note_shown_ns = t_ns
+                s.pending_advance = false
+                s.flash = .Idle
+                step_on(mut scene, mut s, .Guess { pc: step_to_pc(st), pressed_b: false }, t_ns + 700_000_000u64)
+                t_ns += 1_000_000_000u64
+                if round == 1u64 && i == 3u64 {
+                    match s.flash {
+                        .LevelUp { cleared_level, next_level, all_done } => {
+                            assert cleared_level == 0u64
+                            assert next_level == 1u64
+                            assert !all_done
+                        }
+                        _ => assert false
+                    }
+                    assert s.unlocked_level == 1u64
+                }
+                step_on(mut scene, mut s, .Advance(s.effect_gen), t_ns)
+            }
+        }
+        assert s.active_level == 1u64
+        assert level_contains_step(1u64, s.active_step())
+
+        // Persist unlocked_level and active_level across save/load.
+        let path = "/tmp/data/note_quiz/stats.json"
+        assert save_stats_to(path, s)
+        let .Some(loaded) = load_stats_from(path) else { assert false; return }
+        assert loaded.unlocked_level == 1u64
+        assert loaded.active_level == 1u64
+
+        // Revisit Level 1 and enter Free mode.
+        step_on(mut scene, mut s, .SelectLevel(0u64), t_ns + 100_000_000u64)
+        assert s.active_level == 0u64
+        step_on(mut scene, mut s, .SelectLevel(LEVEL_FREE), t_ns + 200_000_000u64)
+        assert s.active_level == LEVEL_FREE
+
+        // ResetStats resets back to Level 1 locked state.
+        step_on(mut scene, mut s, .ResetStats, t_ns + 300_000_000u64)
+        assert s.active_level == 0u64
+        assert s.unlocked_level == 0u64
+        assert level_contains_step(0u64, s.active_step())
+    }
+}
+
+priv fn synth_guitar_wave(freq_hz: f32, amp: f32, samples: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity<f32>(samples)
+    let sr = MIC_SAMPLE_RATE.to_f32()
+    let tau: f32 = 6.2831853
+    for i in 0..samples {
+        let t = i.to_f32() / sr
+        let w = 0.60 * std.f32.sin(tau * freq_hz * t)
+            + 0.25 * std.f32.sin(tau * freq_hz * 2.0 * t)
+            + 0.15 * std.f32.sin(tau * freq_hz * 3.0 * t)
+        out.push(w * amp)
+    }
+    out
+}
+
+test "hz_to_detected_note quantizes guitar and treble pitches accurately" {
+    assert hz_to_detected_note(0.0) is .None
+    assert hz_to_detected_note(40.0) is .None
+    assert hz_to_detected_note(2000.0) is .None
+    assert hz_to_detected_note(1.0 / 0.0) is .None
+
+    let .Some(e2) = hz_to_detected_note(82.4069) else { assert false; return }
+    assert e2.pc == 4u64 && e2.octave == 2i32 && e2.cents == 0i32
+    let .Some(a2) = hz_to_detected_note(110.0) else { assert false; return }
+    assert a2.pc == 9u64 && a2.octave == 2i32 && a2.cents == 0i32
+    let .Some(c3) = hz_to_detected_note(130.8128) else { assert false; return }
+    assert c3.pc == 0u64 && c3.octave == 3i32 && c3.cents == 0i32
+    let .Some(g3) = hz_to_detected_note(196.0) else { assert false; return }
+    assert g3.pc == 7u64 && g3.octave == 3i32 && g3.cents == 0i32
+    let .Some(a4) = hz_to_detected_note(440.0) else { assert false; return }
+    assert a4.pc == 9u64 && a4.octave == 4i32 && a4.cents == 0i32
+    let .Some(e5) = hz_to_detected_note(659.2551) else { assert false; return }
+    assert e5.pc == 4u64 && e5.octave == 5i32 && e5.cents == 0i32
+
+    let .Some(b3) = hz_to_detected_note(246.9417) else { assert false; return }
+    assert b3.pc == 11u64 && format_detected_note(b3).contains("H3")
+
+    // +10 cents sharp of A4.
+    let .Some(sharp_a4) = hz_to_detected_note(442.548) else { assert false; return }
+    assert sharp_a4.pc == 9u64 && sharp_a4.cents >= 9i32 && sharp_a4.cents <= 11i32
+}
+
+test "decode_s16le_mono decodes signed samples and preserves odd trailing byte carry" {
+    let carry: Option<u8> = .None
+    let out: Vec<f32> = []
+    // -32768 (0x00, 0x80), 0 (0x00, 0x00), 32767 (0xff, 0x7f), plus stray lo byte 0x00 of 256
+    let chunk1: [u8; 7] = [0x00u8, 0x80u8, 0x00u8, 0x00u8, 0xffu8, 0x7fu8, 0x00u8]
+    decode_s16le_mono(chunk1, mut carry, mut out)
+    assert out.len() == 3u64
+    assert carry == .Some(0x00u8)
+    assert out[0u64] == -1.0
+    assert out[1u64] == 0.0
+    assert out[2u64] > 0.999
+
+    let chunk2: [u8; 1] = [0x01u8] // completes 0x0100 = +256
+    decode_s16le_mono(chunk2, mut carry, mut out)
+    assert carry is .None
+    assert out.len() == 4u64
+    assert out[3u64] > 0.007 && out[3u64] < 0.0085
+}
+
+priv fn feed_chunks(mut tracker: PitchTracker, samples: [f32], start_ns: u64) -> MicFrame {
+    let chunk: Vec<f32> = Vec.with_capacity<f32>(MIC_HOP)
+    let triggered: Option<u64> = .None
+    let last_level: u8 = 0u8
+    let max_hold: u8 = 0u8
+    let last_det: Option<DetectedNote> = .None
+    let pos: u64 = 0u64
+    let step_idx: u64 = 0u64
+    while pos < samples.len() {
+        chunk.truncate(0u64)
+        let end = if pos + MIC_HOP < samples.len() { pos + MIC_HOP } else { samples.len() }
+        for i in pos..end {
+            chunk.push(samples[i])
+        }
+        let frame = tracker.push_samples(chunk.view_of(), start_ns + step_idx * 20_000_000u64)
+        if triggered is .None && frame.triggered_pc is .Some(pc) {
+            triggered = .Some(pc)
+        }
+        last_level = frame.level_pct
+        if frame.hold_pct > max_hold {
+            max_hold = frame.hold_pct
+        }
+        last_det = frame.detected
+        pos = end
+        step_idx += 1u64
+    }
+    MicFrame { level_pct: last_level, hold_pct: max_hold, detected: last_det, triggered_pc: triggered }
+}
+
+test "PitchTracker detects guitar fundamentals, debounces, locks, re-arms, and respects echo mute" {
+    let tracker = PitchTracker.new()
+
+    // Quiet signal / soft string brush below raised noise gate never triggers.
+    let quiet = synth_guitar_wave(196.0, 0.025, 4410u64)
+    let f_quiet = feed_chunks(mut tracker, quiet.view_of(), 1_000_000_000u64)
+    assert f_quiet.triggered_pc is .None
+    assert f_quiet.hold_pct == 0u8
+
+    // Brief loud brush (~160 ms, shorter than 240 ms sustain requirement) builds hold progress
+    // without triggering, and silence clears it back to zero.
+    let brief = synth_guitar_wave(196.0, 0.25, 3528u64)
+    let f_brief = feed_chunks(mut tracker, brief.view_of(), 1_100_000_000u64)
+    assert f_brief.triggered_pc is .None
+    assert f_brief.hold_pct > 0u8 && f_brief.hold_pct < 100u8
+    let reset_sil: Vec<f32> = Vec.filled(2646u64, 0.0)
+    let _ = feed_chunks(mut tracker, reset_sil.view_of(), 1_200_000_000u64)
+
+    // Sustained G3 (196 Hz, one octave below written G4) triggers pitch class 7 (G) once.
+    let g3 = synth_guitar_wave(196.0, 0.25, 7938u64)
+    let f_g3 = feed_chunks(mut tracker, g3.view_of(), 1_300_000_000u64)
+    assert f_g3.triggered_pc == .Some(7u64)
+    assert f_g3.hold_pct == 100u8
+    assert f_g3.level_pct > 20u8
+
+    // Continued ringing G3 stays locked (no duplicate triggers).
+    let g3_tail = synth_guitar_wave(196.0, 0.22, 4410u64)
+    let f_tail = feed_chunks(mut tracker, g3_tail.view_of(), 1_700_000_000u64)
+    assert f_tail.triggered_pc is .None
+
+    // Switching straight to low guitar E2 (82.41 Hz) triggers pitch class 4 (E) once sustained.
+    let e2 = synth_guitar_wave(82.4069, 0.25, 8820u64)
+    let f_e2 = feed_chunks(mut tracker, e2.view_of(), 2_000_000_000u64)
+    assert f_e2.triggered_pc == .Some(4u64)
+
+    // Silence re-arms the tracker so playing E2 again triggers again.
+    let silence: Vec<f32> = Vec.filled(2646u64, 0.0)
+    let f_sil = feed_chunks(mut tracker, silence.view_of(), 2_500_000_000u64)
+    assert f_sil.triggered_pc is .None
+    let e2_again = synth_guitar_wave(82.4069, 0.25, 7938u64)
+    let f_e2_again = feed_chunks(mut tracker, e2_again.view_of(), 2_700_000_000u64)
+    assert f_e2_again.triggered_pc == .Some(4u64)
+
+    // Echo mute suppresses detection until deadline passes.
+    tracker.mute_until(3_500_000_000u64)
+    assert tracker.is_muted(3_000_000_000u64)
+    let a2_muted = synth_guitar_wave(110.0, 0.25, 7938u64)
+    let f_muted = feed_chunks(mut tracker, a2_muted.view_of(), 3_000_000_000u64)
+    assert f_muted.triggered_pc is .None
+    assert !tracker.is_muted(3_500_000_000u64)
+    let a2_live = synth_guitar_wave(110.0, 0.25, 7938u64)
+    let f_live = feed_chunks(mut tracker, a2_live.view_of(), 3_600_000_000u64)
+    assert f_live.triggered_pc == .Some(9u64)
+}
+
+test "mic_commands provides capture backends for Linux, macOS, and Windows" {
+    assert mic_commands(0u8).len() >= 2u64
+    assert mic_commands(1u8).len() >= 1u64
+    assert mic_commands(2u8).len() >= 1u64
+}
+
+test "ToggleMic and MicUpdate update state and render mic bar cleanly" {
+    let s = init_state(77u64, 1_000_000_000u64)
+    assert !s.mic_mode
+    assert s.mic_status == .Off
+
+    let scene = ui.Scene.open<Msg>(64, 650.0, 740.0)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+
+    scene.input_with(
+        mut s,
+        ui.Input.Key { key: ui.KeyIn.Char { ch: 'i' }, mods: ui.Mods {} },
+        draw,
+        |mut st, move m, move c| { on_at_cmds(mut st, move m, mut c, 1_100_000_000u64); move c },
+    )
+    assert s.mic_mode
+    assert s.mic_status == .Listening
+
+    let sample = DetectedNote { pc: 7u64, octave: 3i32, cents: 2i32, hz_tenths: 1962u32 }
+    step_on(mut scene, mut s, .MicUpdate { status: .Listening, level_pct: 64u8, hold_pct: 50u8, detected: .Some(sample) }, 1_200_000_000u64)
+    assert s.mic_level_pct == 64u8
+    assert s.mic_hold_pct == 50u8
+    assert s.mic_detected == .Some(sample)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+
+    // Render with piano mode + mic bar together as worst-case height.
+    s.piano_mode = true
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+
+    // Turning mic off clears transient mic readout.
+    step_on(mut scene, mut s, .ToggleMic, 1_300_000_000u64)
+    assert !s.mic_mode
+    assert s.mic_status == .Off
+    assert s.mic_level_pct == 0u8
+    assert s.mic_hold_pct == 0u8
+    assert s.mic_detected is .None
+}

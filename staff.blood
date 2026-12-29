@@ -1,0 +1,276 @@
+/// 2D vector painting of a 5-line musical staff, G-clef, landmark guides, and note runs.
+namespace note_quiz
+
+/// Logical canvas width in points.
+pub const STAFF_W: f32 = 440.0
+/// Logical canvas height in points.
+pub const STAFF_H: f32 = 190.0
+
+priv const STAFF_LEFT: f32 = 34.0
+priv const STAFF_RIGHT: f32 = 406.0
+priv const LINE_GAP: f32 = 18.0
+/// Vertical position of the bottom staff line (E4, `step == 2`).
+/// Lines 1..5 sit at y = 131, 113 (G4), 95 (H4/B4), 77 (D5), and 59 (F5).
+priv const BOTTOM_LINE_Y: f32 = 131.0
+priv const TOP_LINE_Y: f32 = 59.0
+priv const PI_F32: f32 = 3.1415926
+priv const TAU_F32: f32 = 6.2831853
+priv const ELLIPSE_SEGS: u64 = 16u64
+
+/// Kind of animated feedback effect drawn around the active note.
+@derive(Eq, Show, Copy)
+pub enum StaffEffectKind {
+    None
+    Correct
+    Wrong
+}
+
+/// Animated feedback state for `paint_staff`; `progress` runs from `0.0` (impact) to `1.0` (rest).
+@derive(Copy)
+pub struct StaffEffect {
+    pub kind: StaffEffectKind = .None
+    pub progress: f32 = 1.0
+}
+
+/// Vertical center (pt) of the diatonic note at `step` (`0` = C4 .. `12` = A5).
+pub fn note_y(step: u64) -> f32 {
+    BOTTOM_LINE_Y - (step.to_f32() - 2.0) * (LINE_GAP * 0.5)
+}
+
+/// Horizontal center (pt) of note `idx` inside a prompt of `len` notes.
+pub fn note_x_at(len: u64, idx: u64) -> f32 {
+    if len <= 1u64 {
+        248.0
+    } else if len == 2u64 {
+        208.0 + idx.to_f32() * 80.0
+    } else if len == 3u64 {
+        176.0 + idx.to_f32() * 72.0
+    } else {
+        158.0 + idx.to_f32() * 64.0
+    }
+}
+
+/// Draws a filled tilted ellipse using a 16-triangle fan plus an SDF-antialiased round-capped
+/// perimeter ring so edges look smooth on backends without triangle AA (Linux `wgpu`).
+priv fn fill_ellipse(
+    mut c: ui.canvas.Ctx,
+    cx: f32,
+    cy: f32,
+    rx: f32,
+    ry: f32,
+    tilt: f32,
+    ink: ui.Color,
+    outline_w: f32,
+) {
+    let ct = std.f32.cos(tilt)
+    let st = std.f32.sin(tilt)
+    let center = ui.canvas.Pt.new(cx, cy)
+    let edge = ui.canvas.StrokeStyle { width: outline_w, ink, caps: ui.CAP_ROUND }
+    let prev = ui.canvas.Pt.new(cx + rx * ct, cy + rx * st)
+    for i in 1..=ELLIPSE_SEGS {
+        let ang = (i.to_f32() / ELLIPSE_SEGS.to_f32()) * TAU_F32
+        let lx = rx * std.f32.cos(ang)
+        let ly = ry * std.f32.sin(ang)
+        let cur = ui.canvas.Pt.new(cx + lx * ct - ly * st, cy + lx * st + ly * ct)
+        c.tri_solid(center, prev, cur, ink, 0u32)
+        c.line(prev, cur, edge)
+        prev = cur
+    }
+}
+
+/// Draws a G-clef (treble clef) whose inner spiral curls around the second staff line (G4, y=113).
+priv fn paint_treble_clef(mut c: ui.canvas.Ctx, ink: ui.Color) {
+    let curve = ui.canvas.StrokeStyle { width: 3.4, ink, caps: ui.CAP_ROUND }
+    let spine = ui.canvas.StrokeStyle { width: 2.4, ink, caps: ui.CAP_ROUND }
+    // Small terminal bulb at the bottom tail.
+    fill_ellipse(mut c, 74.0, 151.0, 4.2, 4.2, 0.0, ink, 0.8)
+    // 1. Tail hook up to the main spine.
+    c.cubic_bezier(ui.canvas.Pt.new(74.0, 151.0), ui.canvas.Pt.new(72.0, 159.0), ui.canvas.Pt.new(88.0, 160.0), ui.canvas.Pt.new(88.0, 146.0), curve)
+    // 2. Main spine rising through the staff.
+    c.cubic_bezier(ui.canvas.Pt.new(88.0, 146.0), ui.canvas.Pt.new(88.0, 118.0), ui.canvas.Pt.new(78.0, 72.0), ui.canvas.Pt.new(81.0, 40.0), spine)
+    // 3. Top teardrop loop.
+    c.cubic_bezier(ui.canvas.Pt.new(81.0, 40.0), ui.canvas.Pt.new(82.0, 25.0), ui.canvas.Pt.new(96.0, 25.0), ui.canvas.Pt.new(96.0, 42.0), curve)
+    // 4. Diagonal sweep down and left.
+    c.cubic_bezier(ui.canvas.Pt.new(96.0, 42.0), ui.canvas.Pt.new(96.0, 62.0), ui.canvas.Pt.new(64.0, 82.0), ui.canvas.Pt.new(64.0, 108.0), curve)
+    // 5. Lower belly curving across the bottom line.
+    c.cubic_bezier(ui.canvas.Pt.new(64.0, 108.0), ui.canvas.Pt.new(64.0, 131.0), ui.canvas.Pt.new(102.0, 134.0), ui.canvas.Pt.new(103.0, 113.0), curve)
+    // 6. Upper G-spiral arcing over the second line (G4).
+    c.cubic_bezier(ui.canvas.Pt.new(103.0, 113.0), ui.canvas.Pt.new(104.0, 96.0), ui.canvas.Pt.new(78.0, 95.0), ui.canvas.Pt.new(77.0, 111.0), curve)
+    // 7. Inner spiral finish onto the G4 line.
+    c.cubic_bezier(ui.canvas.Pt.new(77.0, 111.0), ui.canvas.Pt.new(76.0, 120.0), ui.canvas.Pt.new(86.0, 123.0), ui.canvas.Pt.new(90.0, 117.0), curve)
+}
+
+/// Draws subtle visual anchor lines/markers for treble landmarks (G4, F5, C5, C4).
+priv fn paint_landmark_guides(mut c: ui.canvas.Ctx) {
+    let g_glow = ui.canvas.StrokeStyle { width: 5.5, ink: ui.Color.from_rgb(0xd97706u32, 0.24), caps: ui.CAP_ROUND }
+    let g_dot = ui.canvas.StrokeStyle { width: 2.6, ink: ui.Color.from_rgb(0xd97706u32, 0.80), caps: ui.CAP_ROUND }
+    let f_glow = ui.canvas.StrokeStyle { width: 4.5, ink: ui.Color.from_rgb(0x3b82f6u32, 0.20), caps: ui.CAP_ROUND }
+    let f_dot = ui.canvas.StrokeStyle { width: 2.4, ink: ui.Color.from_rgb(0x3b82f6u32, 0.78), caps: ui.CAP_ROUND }
+    let c_tick = ui.canvas.StrokeStyle { width: 2.2, ink: ui.Color.from_rgb(0x0d9488u32, 0.55), caps: ui.CAP_ROUND }
+
+    // G4 line (2nd line, y = 113).
+    c.line(ui.canvas.Pt.new(STAFF_LEFT, 113.0), ui.canvas.Pt.new(STAFF_RIGHT, 113.0), g_glow)
+    c.arc(ui.canvas.Pt.new(120.0, 113.0), 3.0, 0.0, TAU_F32, g_dot)
+    // F5 line (5th line, y = 59).
+    c.line(ui.canvas.Pt.new(STAFF_LEFT, 59.0), ui.canvas.Pt.new(STAFF_RIGHT, 59.0), f_glow)
+    c.arc(ui.canvas.Pt.new(120.0, 59.0), 2.8, 0.0, TAU_F32, f_dot)
+    // C5 space (3rd space, y = 86) and middle C4 ledger position (y = 149).
+    c.line(ui.canvas.Pt.new(113.0, 86.0), ui.canvas.Pt.new(127.0, 86.0), c_tick)
+    c.line(ui.canvas.Pt.new(113.0, 149.0), ui.canvas.Pt.new(127.0, 149.0), c_tick)
+}
+
+/// Paints the 5-line staff, barlines, G-clef, optional landmark guides, connectors, and notes.
+pub fn paint_staff(
+    prompt: NotePrompt,
+    cursor: u64,
+    fx: StaffEffect,
+    show_guides: bool,
+    mut c: ui.canvas.Ctx,
+) {
+    if show_guides {
+        paint_landmark_guides(mut c)
+    }
+
+    let line_ink = ui.Color.from_rgb(0x2a2926u32, 1.0)
+    let clef_ink = ui.Color.from_rgb(0x1c1b18u32, 1.0)
+    let staff_line = ui.canvas.StrokeStyle { width: 1.4, ink: line_ink, caps: ui.CAP_ROUND }
+    let bar_thin = ui.canvas.StrokeStyle { width: 1.8, ink: line_ink, caps: ui.CAP_ROUND }
+    let bar_end_thin = ui.canvas.StrokeStyle { width: 1.4, ink: line_ink, caps: ui.CAP_ROUND }
+    let bar_end_thick = ui.canvas.StrokeStyle { width: 3.4, ink: line_ink, caps: ui.CAP_ROUND }
+
+    for i in 0..5u64 {
+        let y = TOP_LINE_Y + i.to_f32() * LINE_GAP
+        c.line(ui.canvas.Pt.new(STAFF_LEFT, y), ui.canvas.Pt.new(STAFF_RIGHT, y), staff_line)
+    }
+    // Opening barline and closing double barline.
+    c.line(ui.canvas.Pt.new(STAFF_LEFT, TOP_LINE_Y), ui.canvas.Pt.new(STAFF_LEFT, BOTTOM_LINE_Y), bar_thin)
+    c.line(ui.canvas.Pt.new(STAFF_RIGHT - 7.0, TOP_LINE_Y), ui.canvas.Pt.new(STAFF_RIGHT - 7.0, BOTTOM_LINE_Y), bar_end_thin)
+    c.line(ui.canvas.Pt.new(STAFF_RIGHT, TOP_LINE_Y), ui.canvas.Pt.new(STAFF_RIGHT, BOTTOM_LINE_Y), bar_end_thick)
+
+    paint_treble_clef(mut c, clef_ink)
+
+    let count = if prompt.len == 0u64 { 1u64 } else if prompt.len > MAX_RUN_LEN { MAX_RUN_LEN } else { prompt.len }
+
+    // Dotted contour connectors between consecutive notes in a cluster/run.
+    if count > 1u64 {
+        let conn = ui.canvas.StrokeStyle {
+            width: 1.5
+            ink: ui.Color.from_rgb(0x78716cu32, 0.32)
+            dash_period: 6.0
+            dash_duty: 0.5
+            caps: ui.CAP_DASH | ui.CAP_ROUND
+        }
+        for i in 0..(count - 1u64) {
+            let x0 = note_x_at(count, i)
+            let y0 = note_y(prompt.notes[i])
+            let x1 = note_x_at(count, i + 1u64)
+            let y1 = note_y(prompt.notes[i + 1u64])
+            c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), conn)
+        }
+    }
+
+    let p = ui.clamp01(fx.progress)
+    let (active_ink, active_dx, active_scale): (ui.Color, f32, f32) = match fx.kind {
+        .None => (ui.Color.from_rgb(0x1c1b18u32, 1.0), 0.0, 1.0)
+        .Correct => (
+            ui.Color.from_rgb(0x15803du32, 1.0),
+            0.0,
+            1.0 + 0.22 * std.f32.sin(p * PI_F32),
+        )
+        .Wrong => (
+            ui.Color.from_rgb(0xb91c1cu32, 1.0),
+            std.f32.sin(p * TAU_F32 * 2.5) * (1.0 - p) * 9.0,
+            1.0,
+        )
+    }
+
+    for i in 0..count {
+        let step = prompt.notes[i]
+        let base_x = note_x_at(count, i)
+        let ny = note_y(step)
+        let is_active = i == cursor
+        let (ink, dx, scale): (ui.Color, f32, f32) = if is_active {
+            (active_ink, active_dx, active_scale)
+        } else if i < cursor {
+            (ui.Color.from_rgb(0x15803du32, 0.55), 0.0, 1.0)
+        } else {
+            (ui.Color.from_rgb(0x1c1b18u32, 0.34), 0.0, 1.0)
+        }
+        let nx = base_x + dx
+
+        // Expanding feedback halo rings behind the active notehead while the spring is in flight.
+        if is_active && p < 0.99 {
+            let center = ui.canvas.Pt.new(nx, ny)
+            match fx.kind {
+                .Correct => {
+                    let r1 = 11.0 + p * 34.0
+                    let a1 = (1.0 - p) * 0.85
+                    let w1 = 3.2 * (1.0 - p * 0.45)
+                    let ring1 = ui.canvas.StrokeStyle {
+                        width: w1
+                        ink: ui.Color.from_rgb(0x16a34au32, a1)
+                        caps: ui.CAP_ROUND
+                    }
+                    c.arc(center, r1, 0.0, TAU_F32, ring1)
+                    if p > 0.15 {
+                        let p2 = (p - 0.15) / 0.85
+                        let r2 = 11.0 + p2 * 24.0
+                        let a2 = (1.0 - p2) * 0.45
+                        let ring2 = ui.canvas.StrokeStyle {
+                            width: 2.0
+                            ink: ui.Color.from_rgb(0x16a34au32, a2)
+                            caps: ui.CAP_ROUND
+                        }
+                        c.arc(center, r2, 0.0, TAU_F32, ring2)
+                    }
+                }
+                .Wrong => {
+                    let r1 = 12.0 + p * 20.0
+                    let a1 = (1.0 - p) * 0.72
+                    let w1 = 2.6 * (1.0 - p * 0.4)
+                    let ring = ui.canvas.StrokeStyle {
+                        width: w1
+                        ink: ui.Color.from_rgb(0xdc2626u32, a1)
+                        caps: ui.CAP_ROUND
+                    }
+                    c.arc(center, r1, 0.0, TAU_F32, ring)
+                }
+                .None => {}
+            }
+        }
+
+        // Ledger line for C4 (`step == 0`) or A5 (`step == 12`).
+        if step == 0u64 || step == 12u64 {
+            let l_alpha: f32 = if is_active { 1.0 } else { 0.45 }
+            let ledger = ui.canvas.StrokeStyle {
+                width: 1.6
+                ink: ui.Color.from_rgb(0x2a2926u32, l_alpha)
+                caps: ui.CAP_ROUND
+            }
+            c.line(ui.canvas.Pt.new(nx - 20.0, ny), ui.canvas.Pt.new(nx + 20.0, ny), ledger)
+        }
+
+        // Tilted quarter notehead.
+        fill_ellipse(mut c, nx, ny, 10.2 * scale, 7.2 * scale, -0.35, ink, if is_active { 1.0 } else { 0.7 })
+
+        // Stem goes up on the right below the middle line (step < 6), down on the left at or above it.
+        let stem = ui.canvas.StrokeStyle { width: 2.5, ink, caps: ui.CAP_ROUND }
+        if step < 6u64 {
+            c.line(ui.canvas.Pt.new(nx + 9.0 * scale, ny - 2.0), ui.canvas.Pt.new(nx + 9.0 * scale, ny - 52.0), stem)
+        } else {
+            c.line(ui.canvas.Pt.new(nx - 9.0 * scale, ny + 2.0), ui.canvas.Pt.new(nx - 9.0 * scale, ny + 52.0), stem)
+        }
+    }
+
+    // Small upward pointer triangle under the active note during multi-note runs.
+    if count > 1u64 && cursor < count {
+        let ax = note_x_at(count, cursor) + active_dx
+        c.tri_solid(
+            ui.canvas.Pt.new(ax, 161.0),
+            ui.canvas.Pt.new(ax - 6.0, 170.0),
+            ui.canvas.Pt.new(ax + 6.0, 170.0),
+            active_ink,
+            0u32,
+        )
+    }
+}

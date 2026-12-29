@@ -1,0 +1,408 @@
+/// Per-note reaction-time/accuracy tracking and level-aware adaptive prompt selection.
+namespace note_quiz
+
+/// Maximum recorded reaction time for a single round (10 s) so idle pauses do not skew averages.
+pub const MAX_RT_MS: u64 = 10_000u64
+priv const NS_PER_MS: u64 = 1_000_000u64
+
+/// Maximum number of notes in an ascending or descending guided cluster/run.
+pub const MAX_RUN_LEN: u64 = 4u64
+
+/// Practice mastery classification used to color each note in the statistics strip.
+@derive(Eq, Show, Copy)
+pub enum Mastery {
+    Unseen
+    Mastered
+    Learning
+    Hard
+}
+
+/// Motion direction of the active note prompt.
+@derive(Eq, Show, Copy)
+pub enum RunDirection {
+    Single
+    Ascending
+    Descending
+}
+
+/// One single note or a 3–4 note ascending/descending run anchored to a landmark.
+@derive(Eq, Show, Copy)
+pub struct NotePrompt {
+    pub notes: [u64; 4]
+    pub len: u64
+    pub dir: RunDirection
+}
+
+/// Wraps a single isolated note as a 1-note `NotePrompt`.
+pub fn single_prompt(step: u64) -> NotePrompt {
+    let safe = if step < NOTE_COUNT { step } else { 4u64 }
+    NotePrompt { notes: [safe, 0u64, 0u64, 0u64], len: 1u64, dir: .Single }
+}
+
+/// Accumulated timing and accuracy statistics for one diatonic note.
+@derive(Eq, Show, Copy)
+pub struct NoteStats {
+    pub seen: u64 = 0u64
+    pub hits: u64 = 0u64
+    pub misses: u64 = 0u64
+    pub skips: u64 = 0u64
+    pub total_ms: u64 = 0u64
+    pub ema_ms: f32 = 0.0
+    pub best_ms: u64 = 0u64
+}
+
+/// Returns zeroed statistics for all 13 treble-clef notes.
+pub fn empty_stats() -> [NoteStats; 13] {
+    [NoteStats {}; 13]
+}
+
+/// Elapsed milliseconds between monotonic timestamps, clamped to `[1, MAX_RT_MS]`.
+pub fn elapsed_ms(start_ns: u64, now_ns: u64) -> u64 {
+    if now_ns <= start_ns { return 1u64 }
+    let ms = (now_ns - start_ns) / NS_PER_MS
+    if ms < 1u64 { 1u64 } else if ms > MAX_RT_MS { MAX_RT_MS } else { ms }
+}
+
+/// True once the note has at least one recorded hit, miss, or skip.
+pub fn NoteStats.is_seen(st: NoteStats) -> bool {
+    st.hits > 0u64 || st.misses > 0u64 || st.skips > 0u64
+}
+
+/// Records a correct identification taking `rt_ms` milliseconds.
+pub fn NoteStats.record_hit(mut st: NoteStats, rt_ms: u64) {
+    let ms = if rt_ms < 1u64 { 1u64 } else if rt_ms > MAX_RT_MS { MAX_RT_MS } else { rt_ms }
+    st.seen += 1u64
+    st.hits += 1u64
+    st.total_ms += ms
+    st.ema_ms = if st.hits == 1u64 {
+        ms.to_f32()
+    } else {
+        st.ema_ms * 0.65 + ms.to_f32() * 0.35
+    }
+    if st.best_ms == 0u64 || ms < st.best_ms {
+        st.best_ms = ms
+    }
+}
+
+/// Records an incorrect guess on this note.
+pub fn NoteStats.record_miss(mut st: NoteStats) {
+    st.misses += 1u64
+}
+
+/// Records skipping this note without identifying it.
+pub fn NoteStats.record_skip(mut st: NoteStats) {
+    st.seen += 1u64
+    st.skips += 1u64
+}
+
+/// Adaptive selection weight (`10..=140`) favoring unseen, slow, and error-prone notes.
+pub fn NoteStats.weight(st: NoteStats) -> u64 {
+    if !st.is_seen() { return 45u64 }
+    let eff_ms: f32 = if st.hits > 0u64 { st.ema_ms } else { 2600.0 }
+    let slow_bonus: u64 = if eff_ms > 700.0 {
+        let raw = ((eff_ms - 700.0) / 35.0).to_u64()
+        if raw > 60u64 { 60u64 } else { raw }
+    } else {
+        0u64
+    }
+    let denom = st.hits + st.misses + st.skips
+    let bad = st.misses + st.skips * 2u64
+    let clamped_bad = if bad > denom { denom } else { bad }
+    let err_bonus: u64 = if denom > 0u64 { (clamped_bad * 70u64) / denom } else { 0u64 }
+    10u64 + slow_bonus + err_bonus
+}
+
+/// Mastery bucket derived from speed and error weight.
+pub fn NoteStats.mastery(st: NoteStats) -> Mastery {
+    if !st.is_seen() { return .Unseen }
+    let w = st.weight()
+    if st.hits == 0u64 || w >= 65u64 {
+        .Hard
+    } else if st.ema_ms <= 1000.0 && w <= 25u64 {
+        .Mastered
+    } else {
+        .Learning
+    }
+}
+
+/// Picks the next note strictly inside `level`, favoring unmastered, slow, and error-prone notes
+/// while preventing immediate repeats and dampening ping-pong back to `prev`.
+pub fn pick_adaptive_note_for_level(
+    mut rng: std.rand.Rng,
+    stats: [NoteStats; 13],
+    level: u64,
+    current: u64,
+    prev: Option<u64>,
+) -> u64 {
+    let weights: [u64; 13] = [0u64; 13]
+    let total: u64 = 0u64
+    let fallback: u64 = 4u64
+    let found_fallback = false
+    for step in 0..NOTE_COUNT {
+        let in_lvl = level_contains_step(level, step)
+        if in_lvl && step != current && !found_fallback {
+            fallback = step
+            found_fallback = true
+        }
+        let w: u64 = if !in_lvl || step == current {
+            0u64
+        } else {
+            let st = stats[step]
+            let raw = st.weight()
+            let boosted: u64 = if st.is_seen() && !level_note_mastered(level, st) && raw < 35u64 {
+                35u64
+            } else {
+                raw
+            }
+            if prev == .Some(step) {
+                if boosted > 1u64 { boosted / 2u64 } else { 1u64 }
+            } else {
+                boosted
+            }
+        }
+        weights[step] = w
+        total += w
+    }
+    if total == 0u64 { return fallback }
+    let roll = rng.below(total)
+    let acc: u64 = 0u64
+    for step in 0..NOTE_COUNT {
+        acc += weights[step]
+        if acc > roll { return step }
+    }
+    fallback
+}
+
+/// Returns the inclusive `(lo, hi)` diatonic bounds for contiguous levels (`1..=5`).
+priv fn level_bounds(level: u64) -> (u64, u64) {
+    match level {
+        1u64 => (0u64, 4u64)
+        2u64 => (2u64, 10u64)
+        _ => (0u64, NOTE_COUNT - 1u64)
+    }
+}
+
+priv fn make_asc_run_in(start: u64, len: u64, lo: u64, hi: u64) -> NotePrompt {
+    let arr: [u64; 4] = [0u64; 4]
+    let span = hi - lo + 1u64
+    let safe_len = if len < 3u64 { 3u64 } else if len > MAX_RUN_LEN { MAX_RUN_LEN } else { len }
+    let clamped_len = if safe_len > span { span } else { safe_len }
+    let s = if start < lo { lo } else { start }
+    let safe_start = if s + clamped_len > hi + 1u64 { hi + 1u64 - clamped_len } else { s }
+    for i in 0..clamped_len {
+        arr[i] = safe_start + i
+    }
+    NotePrompt { notes: arr, len: clamped_len, dir: .Ascending }
+}
+
+priv fn make_desc_run_in(start: u64, len: u64, lo: u64, hi: u64) -> NotePrompt {
+    let arr: [u64; 4] = [0u64; 4]
+    let span = hi - lo + 1u64
+    let safe_len = if len < 3u64 { 3u64 } else if len > MAX_RUN_LEN { MAX_RUN_LEN } else { len }
+    let clamped_len = if safe_len > span { span } else { safe_len }
+    let s = if start > hi { hi } else { start }
+    let safe_start = if s < lo + clamped_len - 1u64 { lo + clamped_len - 1u64 } else { s }
+    for i in 0..clamped_len {
+        arr[i] = safe_start - i
+    }
+    NotePrompt { notes: arr, len: clamped_len, dir: .Descending }
+}
+
+/// Builds a 3-note ascending or descending landmark run strictly from Level 1's `[C4, G4, C5, F5]`.
+priv fn build_landmark_run(mut rng: std.rand.Rng, target: u64) -> NotePrompt {
+    let choice = rng.below(2u64)
+    if target == 0u64 {
+        if choice == 0u64 {
+            NotePrompt { notes: [0u64, 4u64, 7u64, 0u64], len: 3u64, dir: .Ascending }
+        } else {
+            NotePrompt { notes: [7u64, 4u64, 0u64, 0u64], len: 3u64, dir: .Descending }
+        }
+    } else if target == 10u64 {
+        if choice == 0u64 {
+            NotePrompt { notes: [4u64, 7u64, 10u64, 0u64], len: 3u64, dir: .Ascending }
+        } else {
+            NotePrompt { notes: [10u64, 7u64, 4u64, 0u64], len: 3u64, dir: .Descending }
+        }
+    } else {
+        let pick = rng.below(4u64)
+        match pick {
+            0u64 => NotePrompt { notes: [0u64, 4u64, 7u64, 0u64], len: 3u64, dir: .Ascending }
+            1u64 => NotePrompt { notes: [4u64, 7u64, 10u64, 0u64], len: 3u64, dir: .Ascending }
+            2u64 => NotePrompt { notes: [7u64, 4u64, 0u64, 0u64], len: 3u64, dir: .Descending }
+            _ => NotePrompt { notes: [10u64, 7u64, 4u64, 0u64], len: 3u64, dir: .Descending }
+        }
+    }
+}
+
+/// Builds a 3–4 note ascending or descending run strictly inside `level` containing `target`.
+pub fn build_guided_run_for_level(mut rng: std.rand.Rng, target: u64, level: u64) -> NotePrompt {
+    if level == 0u64 {
+        let safe_t = if level_contains_step(0u64, target) { target } else { 4u64 }
+        return build_landmark_run(mut rng, safe_t)
+    }
+    let (lo, hi) = level_bounds(level)
+    let safe_target = if target < lo { lo } else if target > hi { hi } else { target }
+
+    // Anchor at a nearby landmark inside `[lo, hi]` whenever possible.
+    let landmarks: [u64; 4] = [0u64, 4u64, 7u64, 10u64]
+    if safe_target == 0u64 || safe_target == 4u64 || safe_target == 7u64 || safe_target == 10u64 {
+        let can_up = safe_target + 2u64 <= hi
+        let can_down = safe_target >= lo + 2u64
+        if can_up && can_down {
+            return if rng.below(2u64) == 0u64 {
+                make_asc_run_in(safe_target, 3u64, lo, hi)
+            } else {
+                make_desc_run_in(safe_target, 3u64, lo, hi)
+            }
+        } else if can_up {
+            let len: u64 = if safe_target + 3u64 <= hi && rng.below(2u64) == 0u64 { 4u64 } else { 3u64 }
+            return make_asc_run_in(safe_target, len, lo, hi)
+        } else {
+            return make_desc_run_in(safe_target, 3u64, lo, hi)
+        }
+    }
+
+    let lo_anchor: Option<u64> = .None
+    let hi_anchor: Option<u64> = .None
+    for i in 0..4u64 {
+        let a = landmarks[i]
+        if a < lo || a > hi { continue }
+        if a < safe_target && safe_target - a <= 3u64 {
+            lo_anchor = .Some(a)
+        } else if a > safe_target && a - safe_target <= 3u64 && hi_anchor is .None {
+            hi_anchor = .Some(a)
+        }
+    }
+
+    let use_asc: bool = match (lo_anchor, hi_anchor) {
+        (.Some(_), .Some(_)) => rng.below(2u64) == 0u64
+        (.Some(_), .None) => true
+        (.None, .Some(_)) => false
+        (.None, .None) => safe_target + 2u64 <= hi
+    }
+    if use_asc {
+        let start = lo_anchor ?? safe_target
+        let dist = safe_target - start + 1u64
+        let len: u64 = if dist < 3u64 { 3u64 } else if dist > MAX_RUN_LEN { MAX_RUN_LEN } else { dist }
+        make_asc_run_in(start, len, lo, hi)
+    } else {
+        let start = hi_anchor ?? safe_target
+        let dist = start - safe_target + 1u64
+        let len: u64 = if dist < 3u64 { 3u64 } else if dist > MAX_RUN_LEN { MAX_RUN_LEN } else { dist }
+        make_desc_run_in(start, len, lo, hi)
+    }
+}
+
+/// Returns the seen note inside `level` with highest weight, or `fallback` if none seen.
+pub fn pick_hardest_target_for_level(stats: [NoteStats; 13], level: u64, fallback: u64) -> u64 {
+    let best_step: u64 = if level_contains_step(level, fallback) { fallback } else { 4u64 }
+    let best_w: u64 = 0u64
+    let found = false
+    for step in 0..NOTE_COUNT {
+        if !level_contains_step(level, step) || !stats[step].is_seen() { continue }
+        let w = stats[step].weight()
+        if !found || w > best_w {
+            best_w = w
+            best_step = step
+            found = true
+        }
+    }
+    best_step
+}
+
+/// Chooses either a single note or a guided run strictly inside `level`.
+pub fn pick_next_prompt_for_level(
+    mut rng: std.rand.Rng,
+    stats: [NoteStats; 13],
+    level: u64,
+    current: u64,
+    prev: Option<u64>,
+    force_run_target: Option<u64>,
+) -> NotePrompt {
+    if force_run_target is .Some(t) && level_contains_step(level, t) {
+        return build_guided_run_for_level(mut rng, t, level)
+    }
+    let step = pick_adaptive_note_for_level(mut rng, stats, level, current, prev)
+    let seen_count: u64 = 0u64
+    for i in 0..NOTE_COUNT {
+        if level_contains_step(level, i) && stats[i].is_seen() { seen_count += 1u64 }
+    }
+    let run_pct: u64 = if level == 0u64 {
+        if seen_count >= 2u64 { 15u64 } else { 0u64 }
+    } else {
+        match stats[step].mastery() {
+            .Hard => 55u64
+            .Learning => 25u64
+            _ => if seen_count >= 2u64 { 15u64 } else { 0u64 }
+        }
+    }
+    if run_pct > 0u64 && rng.below(100u64) < run_pct {
+        build_guided_run_for_level(mut rng, step, level)
+    } else {
+        single_prompt(step)
+    }
+}
+
+/// Returns a short Finnish summary naming up to 3 hardest notes in `level` needing practice.
+pub fn hardest_notes_summary_for_level(stats: [NoteStats; 13], level: u64) -> str {
+    let any_seen = false
+    for step in 0..NOTE_COUNT {
+        if level_contains_step(level, step) && stats[step].is_seen() { any_seen = true }
+    }
+    if !any_seen { return "" }
+
+    let picked: [u64; 3] = [NOTE_COUNT; 3]
+    let count: u64 = 0u64
+    for slot in 0..3u64 {
+        let best_step: u64 = NOTE_COUNT
+        let best_w: u64 = 25u64
+        for step in 0..NOTE_COUNT {
+            if !level_contains_step(level, step) || !stats[step].is_seen() { continue }
+            let used = false
+            for k in 0..slot {
+                if picked[k] == step { used = true }
+            }
+            if used { continue }
+            let w = stats[step].weight()
+            if w > best_w {
+                best_w = w
+                best_step = step
+            }
+        }
+        if best_step < NOTE_COUNT {
+            picked[slot] = best_step
+            count += 1u64
+        } else {
+            break
+        }
+    }
+    if count == 0u64 { return "Kaikki harjoitellut hallussa!" }
+    if count == 1u64 {
+        "Harjoiteltavat: ${note_short_label(picked[0u64])}"
+    } else if count == 2u64 {
+        "Harjoiteltavat: ${note_short_label(picked[0u64])}, ${note_short_label(picked[1u64])}"
+    } else {
+        "Harjoiteltavat: ${note_short_label(picked[0u64])}, ${note_short_label(picked[1u64])}, ${note_short_label(picked[2u64])}"
+    }
+}
+
+/// Formats reaction time nicely (`"740 ms"` below 1 s, `"1.42 s"` at or above 1 s).
+pub fn format_rt(ms: u64) -> str {
+    if ms < 1000u64 {
+        "${ms} ms"
+    } else {
+        let cs = (ms + 5u64) / 10u64
+        let sec = cs / 100u64
+        let rem = cs % 100u64
+        let d1 = rem / 10u64
+        let d2 = rem % 10u64
+        "${sec}.${d1}${d2} s"
+    }
+}
+
+/// Compact tenths-of-a-second label (`"0.8s"`, `"2.4s"`, capped at `"9.9s"`) for strip cells.
+pub fn format_rt_short(ms: u64) -> str {
+    let tenths_raw = (ms + 50u64) / 100u64
+    let tenths = if tenths_raw > 99u64 { 99u64 } else { tenths_raw }
+    "${tenths / 10u64}.${tenths % 10u64}s"
+}

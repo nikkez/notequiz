@@ -1,0 +1,383 @@
+/// Pure-Blood note synthesis (`pkg/audio`), WAV caching, and lightweight cross-platform playback.
+namespace note_quiz
+
+/// Sample rate (Hz) used for synthesized note WAV files.
+pub const SOUND_SAMPLE_RATE: u32 = 44_100u32
+priv const SOUND_SAMPLES: u64 = 28_665u64
+priv const FADE_SAMPLES: u64 = 1_100u64
+priv const WRONG_SAMPLES: u64 = 16_758u64
+priv const WRONG_FADE_SAMPLES: u64 = 882u64
+priv const WRONG_WOBBLE_HZ: f32 = 14.0
+priv const TAU_SOUND: f32 = 6.2831853
+
+/// 12-TET frequency in Hz (`A4 = 440.0`) for chromatic semitone offset `semi` (`0` = C4 .. `21` = A5).
+pub fn semitone_freq_hz(semi: u64) -> f32 {
+    match semi {
+        0u64 => 261.6256
+        1u64 => 277.1826
+        2u64 => 293.6648
+        3u64 => 311.1270
+        4u64 => 329.6276
+        5u64 => 349.2282
+        6u64 => 369.9944
+        7u64 => 391.9954
+        8u64 => 415.3047
+        9u64 => 440.0
+        10u64 => 466.1638
+        11u64 => 493.8833
+        12u64 => 523.2511
+        13u64 => 554.3653
+        14u64 => 587.3295
+        15u64 => 622.2540
+        16u64 => 659.2551
+        17u64 => 698.4565
+        18u64 => 739.9888
+        19u64 => 783.9909
+        20u64 => 830.6094
+        21u64 => 880.0
+        _ => 440.0
+    }
+}
+
+/// 12-TET frequency in Hz (`A4 = 440.0`) for diatonic treble-clef `step` (`0` = C4 .. `12` = A5).
+pub fn note_freq_hz(step: u64) -> f32 {
+    semitone_freq_hz(step_to_semitone(step))
+}
+
+/// Synthesizes a warm electric-piano-like mono 16-bit PCM WAV for `step`.
+pub fn render_note_wav(step: u64) -> Vec<u8> fails { audio.Error } {
+    let voice = audio.FmVoice.new_with_rate(SOUND_SAMPLE_RATE.to_f32())
+    voice.trigger(audio.FmAlgo.TwoTwo, note_freq_hz(step), 0.72, 0.0, 0.28, 0.35, 0.65)
+    let samples: Vec<f32> = Vec.with_capacity<f32>(SOUND_SAMPLES)
+    let fade_start = SOUND_SAMPLES - FADE_SAMPLES
+    for i in 0..SOUND_SAMPLES {
+        let (l, r) = voice.step()
+        let mono = (l + r) * 0.5
+        let gain: f32 = if i >= fade_start {
+            (SOUND_SAMPLES - i).to_f32() / FADE_SAMPLES.to_f32()
+        } else {
+            1.0
+        }
+        samples.push(mono * gain)
+    }
+    audio.encode_wav_mono_i16(samples.view_of(), SOUND_SAMPLE_RATE)?
+}
+
+/// Synthesizes a weird, slightly sour wobbly tone at chromatic semitone `semi`'s pitch for wrong guesses.
+pub fn render_wrong_note_wav(semi: u64) -> Vec<u8> fails { audio.Error } {
+    let voice = audio.FmVoice.new_with_rate(SOUND_SAMPLE_RATE.to_f32())
+    voice.trigger(audio.FmAlgo.Stack4, semitone_freq_hz(semi), 0.68, 0.0, 0.55, 0.58, 0.85)
+    voice.shape(1.0, 0.75, 32.0)
+    voice.set_glide(-0.55, 220.0)
+    let samples: Vec<f32> = Vec.with_capacity<f32>(WRONG_SAMPLES)
+    let fade_start = WRONG_SAMPLES - WRONG_FADE_SAMPLES
+    let sr = SOUND_SAMPLE_RATE.to_f32()
+    for i in 0..WRONG_SAMPLES {
+        let (l, r) = voice.step()
+        let mono = (l + r) * 0.5
+        let wobble = 0.84 + 0.16 * std.f32.sin(TAU_SOUND * WRONG_WOBBLE_HZ * (i.to_f32() / sr))
+        let fade: f32 = if i >= fade_start {
+            (WRONG_SAMPLES - i).to_f32() / WRONG_FADE_SAMPLES.to_f32()
+        } else {
+            1.0
+        }
+        samples.push(mono * wobble * fade)
+    }
+    audio.encode_wav_mono_i16(samples.view_of(), SOUND_SAMPLE_RATE)?
+}
+
+priv const FANFARE_SAMPLES: u64 = 34_400u64
+priv const FANFARE_GAP: u64 = 4_190u64
+priv const FANFARE_FADE: u64 = 1_323u64
+
+/// Synthesizes a bright ascending C-major arpeggio fanfare (`C5–E5–G5–C6`) for level-ups.
+pub fn render_fanfare_wav() -> Vec<u8> fails { audio.Error } {
+    let sr = SOUND_SAMPLE_RATE.to_f32()
+    let v0 = audio.FmVoice.new_with_rate(sr)
+    let v1 = audio.FmVoice.new_with_rate(sr)
+    let v2 = audio.FmVoice.new_with_rate(sr)
+    let v3 = audio.FmVoice.new_with_rate(sr)
+    let freqs: [f32; 4] = [523.2511, 659.2551, 783.9909, 1046.5023]
+    let samples: Vec<f32> = Vec.with_capacity<f32>(FANFARE_SAMPLES)
+    let fade_start = FANFARE_SAMPLES - FANFARE_FADE
+    for i in 0..FANFARE_SAMPLES {
+        if i == 0u64 { v0.trigger(audio.FmAlgo.TwoTwo, freqs[0u64], 0.65, 0.0, 0.35, 0.45, 0.55) }
+        if i == FANFARE_GAP { v1.trigger(audio.FmAlgo.TwoTwo, freqs[1u64], 0.68, 0.0, 0.38, 0.45, 0.55) }
+        if i == FANFARE_GAP * 2u64 { v2.trigger(audio.FmAlgo.TwoTwo, freqs[2u64], 0.72, 0.0, 0.40, 0.45, 0.55) }
+        if i == FANFARE_GAP * 3u64 { v3.trigger(audio.FmAlgo.TwoTwo, freqs[3u64], 0.80, 0.0, 0.45, 0.30, 0.60) }
+        let sum: f32 = 0.0
+        if v0.is_active() { let (l, r) = v0.step(); sum += (l + r) * 0.5 }
+        if v1.is_active() { let (l, r) = v1.step(); sum += (l + r) * 0.5 }
+        if v2.is_active() { let (l, r) = v2.step(); sum += (l + r) * 0.5 }
+        if v3.is_active() { let (l, r) = v3.step(); sum += (l + r) * 0.5 }
+        let fade: f32 = if i >= fade_start {
+            (FANFARE_SAMPLES - i).to_f32() / FANFARE_FADE.to_f32()
+        } else {
+            1.0
+        }
+        samples.push(sum * 0.55 * fade)
+    }
+    audio.encode_wav_mono_i16(samples.view_of(), SOUND_SAMPLE_RATE)?
+}
+
+/// Ensures the level-up fanfare WAV exists under `dir`, returning its path on success.
+pub fn ensure_fanfare_wav(dir: str) -> Option<str> needs { std.sys.Fs } {
+    let mk_ok = try {
+        std.sys.Fs.make_dir_all(dir)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !mk_ok { return .None }
+    let path = std.path.join(dir, "fanfare.wav")
+    let already = try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !already {
+        let wav: Vec<u8> = try {
+            render_fanfare_wav()?
+        } catch {
+            audio.Error { .. } => return .None
+        }
+        let tmp_path = "${path}.tmp"
+        let wrote = try {
+            std.sys.Fs.write(tmp_path, wav)?
+            std.sys.Fs.rename(tmp_path, path)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if !wrote { return .None }
+    }
+    .Some(move path)
+}
+
+/// Resolves the tone cache directory from explicit environment variable values.
+pub fn resolve_sound_cache_dir_from(
+    xdg_cache: Option<str>,
+    home: Option<str>,
+    local_app_data: Option<str>,
+) -> Option<str> {
+    if xdg_cache is .Some(dir) && !dir.is_empty() {
+        return .Some(std.path.join(std.path.join(dir, "note_quiz"), "tones_v1"))
+    }
+    if home is .Some(h) && !h.is_empty() {
+        let cache = std.path.join(h, ".cache")
+        return .Some(std.path.join(std.path.join(cache, "note_quiz"), "tones_v1"))
+    }
+    if local_app_data is .Some(lad) && !lad.is_empty() {
+        return .Some(std.path.join(std.path.join(lad, "note_quiz"), "tones_v1"))
+    }
+    .None
+}
+
+/// Resolves the tone cache directory from `XDG_CACHE_HOME`, `HOME`, or `LOCALAPPDATA`.
+pub fn resolve_sound_cache_dir() -> Option<str> needs { std.sys.Env } {
+    resolve_sound_cache_dir_from(
+        std.sys.Env.var("XDG_CACHE_HOME"),
+        std.sys.Env.var("HOME"),
+        std.sys.Env.var("LOCALAPPDATA"),
+    )
+}
+
+/// Ensures all 13 WAV files exist under `dir`, returning their paths (or `[]` on error).
+pub fn ensure_note_wavs(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let mk_ok = try {
+        std.sys.Fs.make_dir_all(dir)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !mk_ok { return [] }
+
+    let paths: Vec<str> = Vec.with_capacity<str>(NOTE_COUNT)
+    for step in 0..NOTE_COUNT {
+        let path = std.path.join(dir, "note_${step}.wav")
+        let already = try {
+            std.sys.Fs.exists(path)?
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if !already {
+            let wav: Vec<u8> = try {
+                render_note_wav(step)?
+            } catch {
+                audio.Error { .. } => return []
+            }
+            let tmp_path = "${path}.tmp"
+            let wrote = try {
+                std.sys.Fs.write(tmp_path, wav)?
+                std.sys.Fs.rename(tmp_path, path)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false
+            }
+            if !wrote { return [] }
+        }
+        paths.push(move path)
+    }
+    paths
+}
+
+/// Ensures all 22 chromatic sour wrong-note WAV files exist under `dir`, returning their paths (or `[]`).
+pub fn ensure_wrong_note_wavs(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let mk_ok = try {
+        std.sys.Fs.make_dir_all(dir)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !mk_ok { return [] }
+
+    let paths: Vec<str> = Vec.with_capacity<str>(SEMITONE_COUNT)
+    for semi in 0..SEMITONE_COUNT {
+        let path = std.path.join(dir, "wrong_c_${semi}.wav")
+        let already = try {
+            std.sys.Fs.exists(path)?
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if !already {
+            let wav: Vec<u8> = try {
+                render_wrong_note_wav(semi)?
+            } catch {
+                audio.Error { .. } => return []
+            }
+            let tmp_path = "${path}.tmp"
+            let wrote = try {
+                std.sys.Fs.write(tmp_path, wav)?
+                std.sys.Fs.rename(tmp_path, path)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false
+            }
+            if !wrote { return [] }
+        }
+        paths.push(move path)
+    }
+    paths
+}
+
+priv fn ps_escape_single_quotes(s: str) -> str {
+    s.replace("'", "''")
+}
+
+/// Returns OS-appropriate WAV player command candidates in preference order.
+/// `target_os`: `0` = Linux, `1` = macOS, `2` = Windows.
+pub fn player_commands(target_os: u8, wav_path: str) -> Vec<std.sys.Command> {
+    let out: Vec<std.sys.Command> = []
+    if target_os == 0u8 {
+        let pw = std.sys.command("pw-play")
+        std.sys.arg(mut pw, wav_path)
+        out.push(move pw)
+
+        let pa = std.sys.command("paplay")
+        std.sys.arg(mut pa, wav_path)
+        out.push(move pa)
+
+        let ap = std.sys.command("aplay")
+        std.sys.arg(mut ap, "-q")
+        std.sys.arg(mut ap, wav_path)
+        out.push(move ap)
+    } else if target_os == 1u8 {
+        let af = std.sys.command("afplay")
+        std.sys.arg(mut af, wav_path)
+        out.push(move af)
+    } else if target_os == 2u8 {
+        let escaped = ps_escape_single_quotes(wav_path)
+        let ps = std.sys.command("powershell")
+        std.sys.arg(mut ps, "-NoProfile")
+        std.sys.arg(mut ps, "-NonInteractive")
+        std.sys.arg(mut ps, "-WindowStyle")
+        std.sys.arg(mut ps, "Hidden")
+        std.sys.arg(mut ps, "-Command")
+        std.sys.arg(mut ps, "(New-Object Media.SoundPlayer '${escaped}').PlaySync()")
+        out.push(move ps)
+    }
+    out
+}
+
+/// Non-blocking single-voice WAV player backed by cached tone files and `std.sys.IoChild`.
+/// Must be consumed by [[SoundPlayer.close]] (for example via `defer`).
+pub struct SoundPlayer {
+    priv clean_paths: Vec<str>
+    priv wrong_paths: Vec<str>
+    priv fanfare_path: Option<str>
+    priv active: Option<std.sys.IoChild>
+}
+
+/// Materializes (or reuses) cached clean, wrong-note, and fanfare WAV files under `dir`.
+pub fn SoundPlayer.open(dir: Option<str>) -> SoundPlayer needs { std.sys.Fs } {
+    let (clean_paths, wrong_paths, fanfare_path): (Vec<str>, Vec<str>, Option<str>) = match dir {
+        .Some(d) => (ensure_note_wavs(d), ensure_wrong_note_wavs(d), ensure_fanfare_wav(d))
+        .None => ([], [], .None)
+    }
+    SoundPlayer { clean_paths, wrong_paths, fanfare_path, active: .None }
+}
+
+/// Stops and reaps any currently playing note subprocess.
+pub fn SoundPlayer.stop(mut p: SoundPlayer) needs { std.sys.Process } {
+    let prev = std.mem.replace(mut p.active, .None)
+    match move prev {
+        .Some(child) => std.sys.IoChild.abort(move child)
+        .None => {}
+    }
+}
+
+/// Stops any active playback and releases the linear child handle.
+pub fn SoundPlayer.close(move p: SoundPlayer) needs { std.sys.Process } {
+    let SoundPlayer { clean_paths: _, wrong_paths: _, fanfare_path: _, active } = move p
+    match move active {
+        .Some(child) => std.sys.IoChild.abort(move child)
+        .None => {}
+    }
+}
+
+priv fn SoundPlayer.play_path(mut p: SoundPlayer, path: str) needs { std.sys.Process } {
+    p.stop()
+    let opts = std.sys.SpawnOptions {
+        stdin: .Null
+        stdout: .Null
+        stderr: .Null
+        own_group: true
+        reset_sigpipe: true
+    }
+    let cmds = player_commands(std.os.target_os(), path)
+    for i in 0..cmds.len() {
+        let spawned = try {
+            std.sys.spawn_io(cmds[i], opts)?
+        } catch {
+            std.sys.IoError { .. } => continue
+        }
+        let old = std.mem.replace(mut p.active, .Some(move spawned))
+        match move old {
+            .Some(child) => std.sys.IoChild.abort(move child)
+            .None => {}
+        }
+        return
+    }
+}
+
+/// Stops any previous note and plays the clean tone for a correctly guessed `step`.
+pub fn SoundPlayer.play_clean(mut p: SoundPlayer, step: u64) needs { std.sys.Process } {
+    if step >= p.clean_paths.len() { return }
+    let path = p.clean_paths[step].clone()
+    p.play_path(path)
+}
+
+/// Stops any previous note and plays the sour wrong-note tone for chromatic semitone `semi`.
+pub fn SoundPlayer.play_wrong(mut p: SoundPlayer, semi: u64) needs { std.sys.Process } {
+    if semi >= p.wrong_paths.len() { return }
+    let path = p.wrong_paths[semi].clone()
+    p.play_path(path)
+}
+
+/// Stops any previous note and plays the ascending C-major level-up fanfare.
+pub fn SoundPlayer.play_fanfare(mut p: SoundPlayer) needs { std.sys.Process } {
+    if p.fanfare_path is .Some(path) {
+        let copy = path.clone()
+        p.play_path(copy)
+    }
+}

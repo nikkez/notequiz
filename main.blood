@@ -1,0 +1,1299 @@
+/// Direct-key treble-clef note reading GUI app with adaptive runs, landmark guides, and timing stats.
+namespace note_quiz
+
+@derive(Eq, Show, Copy)
+pub enum Msg {
+    Guess { pc: u64, pressed_b: bool }
+    Advance(u64)
+    ClearFlash(u64)
+    StartRun
+    ToggleGuides
+    TogglePiano
+    ToggleMic
+    ToggleSound
+    MicTick
+    MicUpdate { status: MicStatus, level_pct: u8, hold_pct: u8, detected: Option<DetectedNote> }
+    SelectLevel(u64)
+    Skip
+    ResetStats
+    Quit
+}
+
+@derive(Eq, Show)
+pub enum Flash {
+    Idle
+    Correct { pc: u64, chosen: str, solved: str, rt_ms: u64, is_best: bool }
+    LevelUp { cleared_level: u64, next_level: u64, all_done: bool }
+    Wrong { pc: u64, chosen: str, hint: str }
+    Skipped { solved: str }
+}
+
+pub struct State {
+    pub prompt: NotePrompt
+    pub cursor: u64
+    pub active_level: u64
+    pub unlocked_level: u64
+    pub prev_step: Option<u64>
+    pub note_shown_ns: u64
+    pub misses_this_note: u64
+    pub rescue_target: Option<u64>
+    pub show_guides: bool
+    pub piano_mode: bool
+    pub mic_mode: bool
+    pub mic_status: MicStatus
+    pub mic_level_pct: u8
+    pub mic_hold_pct: u8
+    pub mic_detected: Option<DetectedNote>
+    pub sound_enabled: bool
+    pub correct: u64
+    pub attempts: u64
+    pub streak: u64
+    pub best_streak: u64
+    pub flash: Flash
+    pub effect_count: u64
+    pub effect_gen: u64
+    pub pending_advance: bool
+    pub last_summary: str
+    pub stats: [NoteStats; 13]
+    pub last_rt_ms: Option<u64>
+    pub total_solved_ms: u64
+    pub best_rt_ms: u64
+    pub rng: std.rand.Rng
+}
+
+/// The currently targeted note step inside `s.prompt`.
+pub fn State.active_step(s: State) -> u64 {
+    if s.cursor < s.prompt.len { s.prompt.notes[s.cursor] } else { s.prompt.notes[0u64] }
+}
+
+/// Initializes a quiz state on Level 1 (`Kiintopisteet`), seeded with `seed` and timed from `now_ns`.
+pub fn init_state(seed: u64, now_ns: u64) -> State {
+    let rng = std.rand.seeded(seed)
+    let first = level_first_step(mut rng, 0u64)
+    State {
+        prompt: single_prompt(first)
+        cursor: 0u64
+        active_level: 0u64
+        unlocked_level: 0u64
+        prev_step: .None
+        note_shown_ns: now_ns
+        misses_this_note: 0u64
+        rescue_target: .None
+        show_guides: false
+        piano_mode: false
+        mic_mode: false
+        mic_status: .Off
+        mic_level_pct: 0u8
+        mic_hold_pct: 0u8
+        mic_detected: .None
+        sound_enabled: true
+        correct: 0u64
+        attempts: 0u64
+        streak: 0u64
+        best_streak: 0u64
+        flash: .Idle
+        effect_count: 0u64
+        effect_gen: 0u64
+        pending_advance: false
+        last_summary: ""
+        stats: empty_stats()
+        last_rt_ms: .None
+        total_solved_ms: 0u64
+        best_rt_ms: 0u64
+        rng
+    }
+}
+
+/// Binds both lowercase and uppercase forms of a note key (with or without Shift).
+priv fn bind_note_key(mut v: ui.View<Msg>, lo: u32, hi: u32, pc: u64, pressed_b: bool) {
+    v.key(ui.KeyIn.Char { ch: lo }, ui.Mods {}, .Guess { pc, pressed_b })
+    v.key(ui.KeyIn.Char { ch: hi }, ui.Mods {}, .Guess { pc, pressed_b })
+    v.key(ui.KeyIn.Char { ch: hi }, ui.Mods { shift: true }, .Guess { pc, pressed_b })
+    v.key(ui.KeyIn.Char { ch: lo }, ui.Mods { shift: true }, .Guess { pc, pressed_b })
+}
+
+/// Binds both lowercase and uppercase forms of a shortcut key.
+priv fn bind_action_key(mut v: ui.View<Msg>, lo: u32, hi: u32, move msg: Msg) {
+    v.key(ui.KeyIn.Char { ch: lo }, ui.Mods {}, move msg)
+    v.key(ui.KeyIn.Char { ch: hi }, ui.Mods {}, move msg)
+    v.key(ui.KeyIn.Char { ch: hi }, ui.Mods { shift: true }, move msg)
+    v.key(ui.KeyIn.Char { ch: lo }, ui.Mods { shift: true }, move msg)
+}
+
+/// Builds a relational interval hint inside a stepwise run, or a landmark anchor hint.
+priv fn build_wrong_hint(s: State) -> str {
+    if s.prompt.len > 1u64 && s.cursor > 0u64 {
+        let prev_note = s.prompt.notes[s.cursor - 1u64]
+        let cur_note = s.active_step()
+        let diff = if cur_note >= prev_note { cur_note - prev_note } else { prev_note - cur_note }
+        if diff == 1u64 {
+            match s.prompt.dir {
+                .Ascending => return "1 askel ylös edellisestä (${note_short_label(prev_note)})"
+                .Descending => return "1 askel alas edellisestä (${note_short_label(prev_note)})"
+                .Single => {}
+            }
+        }
+    }
+    landmark_hint(s.active_step())
+}
+
+/// Renders a single clickable note key tile with spring scale and color feedback.
+priv fn draw_note_key(mut v: ui.View<Msg>, pc: u64, label: str, flash: Flash, t: ui.Theme) {
+    let is_correct = match flash {
+        .Correct { pc: p, .. } => p == pc
+        _ => false
+    }
+    let is_wrong = match flash {
+        .Wrong { pc: p, .. } => p == pc
+        _ => false
+    }
+    let (bg, border, border_w, fg, scale): (ui.Color, ui.Color, f32, ui.Color, f32) = if is_correct {
+        (
+            ui.Color.from_rgb(0x16a34au32, 1.0),
+            ui.Color.from_rgb(0x4ade80u32, 1.0),
+            2.0,
+            ui.Color.from_rgb(0xffffffu32, 1.0),
+            1.10,
+        )
+    } else if is_wrong {
+        (
+            ui.Color.from_rgb(0xdc2626u32, 1.0),
+            ui.Color.from_rgb(0xf87171u32, 1.0),
+            2.0,
+            ui.Color.from_rgb(0xffffffu32, 1.0),
+            0.90,
+        )
+    } else {
+        (t.surface, t.border, 1.0, t.text, 1.0)
+    }
+    let hover = if is_correct || is_wrong {
+        bg
+    } else {
+        ui.Color.over_srgb(t.surface, t.text, 0.08)
+    }
+    let pressed = if is_correct || is_wrong {
+        bg
+    } else {
+        ui.Color.over_srgb(t.surface, t.text, 0.16)
+    }
+    let tile_st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(hover)
+        pressed_bg: .Some(pressed)
+        border: .Some(border)
+        border_w
+        radius: 10.0
+        corners: .Squircle
+        scale
+        transition: .Curve(motion.POP.enter)
+    })
+    let letter_st = v.style(ui.Style {
+        font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD)
+        color: .Some(fg)
+    })
+    let sub_color = if is_correct || is_wrong {
+        ui.Color.from_rgb(0xffffffu32, 0.85)
+    } else {
+        t.muted
+    }
+    let sub_st = v.style(ui.Style {
+        font: ui.Font.sized(10.0, ui.FACE_REGULAR)
+        color: .Some(sub_color)
+    })
+    v.col("key_${pc}", ui.Box { w: .Fill, h: .Fixed(56.0), align: .Center, justify: .Center, gap: 1.0, style: tile_st }) { mut v =>
+        v.on_click(.Guess { pc, pressed_b: false })
+        v.text("lbl", label, letter_st)
+        if pc == 11u64 {
+            v.text("alt", "tai B", sub_st)
+        }
+    }
+}
+
+/// Renders a single white piano key (`74 pt` wide).
+priv fn draw_white_key(
+    mut v: ui.View<Msg>,
+    idx: u64,
+    pc: u64,
+    keycap: str,
+    note_lbl: str,
+    flash: Flash,
+    show_note_names: bool,
+) {
+    let is_correct = match flash {
+        .Correct { pc: p, .. } => p == pc
+        _ => false
+    }
+    let is_wrong = match flash {
+        .Wrong { pc: p, .. } => p == pc
+        _ => false
+    }
+    let (bg, border, border_w, fg, scale): (ui.Color, ui.Color, f32, ui.Color, f32) = if is_correct {
+        (
+            ui.Color.from_rgb(0x16a34au32, 1.0),
+            ui.Color.from_rgb(0x4ade80u32, 1.0),
+            2.0,
+            ui.Color.from_rgb(0xffffffu32, 1.0),
+            1.03,
+        )
+    } else if is_wrong {
+        (
+            ui.Color.from_rgb(0xdc2626u32, 1.0),
+            ui.Color.from_rgb(0xf87171u32, 1.0),
+            2.0,
+            ui.Color.from_rgb(0xffffffu32, 1.0),
+            0.96,
+        )
+    } else {
+        (
+            ui.Color.from_rgb(0xf8f7f3u32, 1.0),
+            ui.Color.from_rgb(0xc8c4bau32, 1.0),
+            1.0,
+            ui.Color.from_rgb(0x1c1b18u32, 1.0),
+            1.0,
+        )
+    }
+    let hover = if is_correct || is_wrong { bg } else { ui.Color.from_rgb(0xebe8dfu32, 1.0) }
+    let pressed = if is_correct || is_wrong { bg } else { ui.Color.from_rgb(0xdedad0u32, 1.0) }
+    let key_st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(hover)
+        pressed_bg: .Some(pressed)
+        border: .Some(border)
+        border_w
+        radius: 8.0
+        pad: ui.Insets { top: 0.0, right: 0.0, bottom: 8.0, left: 0.0 }
+        scale
+        transition: .Curve(motion.POP.enter)
+    })
+    let cap_st = v.style(ui.Style {
+        font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD)
+        color: .Some(fg)
+    })
+    let note_color = if is_correct || is_wrong {
+        ui.Color.from_rgb(0xffffffu32, 0.85)
+    } else {
+        ui.Color.from_rgb(0x6b6860u32, 1.0)
+    }
+    let note_st = v.style(ui.Style {
+        font: ui.Font.sized(10.0, ui.FACE_MEDIUM)
+        color: .Some(note_color)
+    })
+    v.col("wk_${idx}", ui.Box { w: .Fixed(74.0), h: .Fill, align: .Center, justify: .End, gap: 1.0, style: key_st }) { mut v =>
+        v.on_click(.Guess { pc, pressed_b: false })
+        v.text("cap", keycap, cap_st)
+        if show_note_names {
+            v.text("note", note_lbl, note_st)
+        }
+    }
+}
+
+/// Renders a single black piano key (`46 pt` wide) positioned above white-key seams.
+priv fn draw_black_key(
+    mut v: ui.View<Msg>,
+    pc: u64,
+    keycap: str,
+    note_lbl: str,
+    flash: Flash,
+    show_note_names: bool,
+) {
+    let is_wrong = match flash {
+        .Wrong { pc: p, .. } => p == pc
+        _ => false
+    }
+    let (bg, border, border_w, fg, scale): (ui.Color, ui.Color, f32, ui.Color, f32) = if is_wrong {
+        (
+            ui.Color.from_rgb(0xdc2626u32, 1.0),
+            ui.Color.from_rgb(0xf87171u32, 1.0),
+            2.0,
+            ui.Color.from_rgb(0xffffffu32, 1.0),
+            0.94,
+        )
+    } else {
+        (
+            ui.Color.from_rgb(0x1c1b20u32, 1.0),
+            ui.Color.from_rgb(0x3f3e48u32, 1.0),
+            1.0,
+            ui.Color.from_rgb(0xd4d4d8u32, 1.0),
+            1.0,
+        )
+    }
+    let hover = if is_wrong { bg } else { ui.Color.from_rgb(0x2b2a32u32, 1.0) }
+    let pressed = if is_wrong { bg } else { ui.Color.from_rgb(0x3a3842u32, 1.0) }
+    let key_st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(hover)
+        pressed_bg: .Some(pressed)
+        border: .Some(border)
+        border_w
+        radius: 6.0
+        shadow_blur: 6.0
+        shadow_dy: 3.0
+        shadow_alpha: 0.35
+        pad: ui.Insets { top: 0.0, right: 0.0, bottom: 7.0, left: 0.0 }
+        scale
+        transition: .Curve(motion.POP.enter)
+    })
+    let cap_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+        color: .Some(fg)
+    })
+    let note_color = if is_wrong {
+        ui.Color.from_rgb(0xffffffu32, 0.85)
+    } else {
+        ui.Color.from_rgb(0xa1a1aau32, 1.0)
+    }
+    let note_st = v.style(ui.Style {
+        font: ui.Font.sized(9.5, ui.FACE_REGULAR)
+        color: .Some(note_color)
+    })
+    v.col("bk_${pc}", ui.Box { w: .Fixed(46.0), h: .Fill, align: .Center, justify: .End, gap: 1.0, style: key_st }) { mut v =>
+        v.on_click(.Guess { pc, pressed_b: false })
+        v.text("cap", keycap, cap_st)
+        if show_note_names {
+            v.text("note", note_lbl, note_st)
+        }
+    }
+}
+
+/// Renders an interactive 1-octave piano keyboard (`A–J` white keys, `W/E/T/Y/U` black keys).
+priv fn draw_piano_keyboard(mut v: ui.View<Msg>, flash: Flash, show_note_names: bool) {
+    let white_pcs: [u64; 7] = [0u64, 2u64, 4u64, 5u64, 7u64, 9u64, 11u64]
+    let white_caps: [str; 7] = ["A", "S", "D", "F", "G", "H", "J"]
+    let white_notes: [str; 7] = ["C", "D", "E", "F", "G", "A", "H"]
+    v.col("piano_wrap", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+        v.stack("piano", ui.Box { w: .Fixed(530.0), h: .Fixed(116.0) }) { mut v =>
+            v.row("white_keys", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }) { mut v =>
+                for i in 0..7u64 {
+                    draw_white_key(mut v, i, white_pcs[i], white_caps[i], white_notes[i], flash, show_note_names)
+                }
+            }
+            v.row("black_keys", ui.Box { w: .Fill, h: .Fixed(70.0), gap: 0.0 }) { mut v =>
+                v.spacer("sp0", .Fixed(52.0), .Fixed(1.0))
+                draw_black_key(mut v, 1u64, "W", "C#", flash, show_note_names)
+                v.spacer("sp1", .Fixed(30.0), .Fixed(1.0))
+                draw_black_key(mut v, 3u64, "E", "D#", flash, show_note_names)
+                v.spacer("sp2", .Fixed(106.0), .Fixed(1.0))
+                draw_black_key(mut v, 6u64, "T", "F#", flash, show_note_names)
+                v.spacer("sp3", .Fixed(30.0), .Fixed(1.0))
+                draw_black_key(mut v, 8u64, "Y", "G#", flash, show_note_names)
+                v.spacer("sp4", .Fixed(30.0), .Fixed(1.0))
+                draw_black_key(mut v, 10u64, "U", "A#", flash, show_note_names)
+            }
+        }
+    }
+}
+
+/// Renders the compact live microphone tuner and level bar while mic mode is active.
+priv fn draw_mic_bar(
+    mut v: ui.View<Msg>,
+    status: MicStatus,
+    level_pct: u8,
+    hold_pct: u8,
+    detected: Option<DetectedNote>,
+    t: ui.Theme,
+) {
+    let bar_st = v.style(ui.Style {
+        radius: 10.0
+        bg: .Some(t.surface)
+        border_w: 1.0
+        border: .Some(t.border)
+        pad: ui.Insets.xy(12.0, 8.0)
+    })
+    let hint_st = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+        color: .Some(t.muted)
+    })
+    let pitch_color: ui.Color = if detected is .Some(_) {
+        ui.Color.from_rgb(0x4ade80u32, 1.0)
+    } else {
+        t.muted
+    }
+    let pitch_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+        color: .Some(pitch_color)
+    })
+    let pitch_txt: str = match detected {
+        .Some(n) => "Kuultu: ${format_detected_note(n)}"
+        .None => match status {
+            .Unavailable => "Mikrofonia ei voitu avata"
+            .MutedEcho => "Odotetaan palauteäänen loppumista..."
+            _ => "Soita nuotti kitaralla..."
+        }
+    }
+    v.col("mic_card", ui.Box { gap: 6.0, style: bar_st }) { mut v =>
+        v.row("mic_top", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            match status {
+                .Listening => ui.kit.badge(mut v, "mic_st", "Kuuntelee", .Ok, .Dark)
+                .MutedEcho => ui.kit.badge(mut v, "mic_st", "Kaiku mykistetty", .Neutral, .Dark)
+                .Unavailable => ui.kit.badge(mut v, "mic_st", "Ei yhteyttä", .Warn, .Dark)
+                .Off => ui.kit.badge(mut v, "mic_st", "Pois", .Neutral, .Dark)
+            }
+            v.text("mic_pitch", pitch_txt, pitch_st)
+            v.space()
+            if hold_pct > 0u8 {
+                v.row("mic_hold_row", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                    v.text("mic_hold_lbl", "Lukitaan", hint_st)
+                    v.col("mic_hold_wrap", ui.Box { w: .Fixed(96.0), h: .Hug }) { mut v =>
+                        let hold_val = hold_pct.to_f32() / 100.0
+                        ui.kit.progress_bar(mut v, "mic_hold", hold_val, 0.0, .Dark)
+                    }
+                }
+            } else {
+                v.text("mic_oct", "Mikä tahansa oktaavi", hint_st)
+            }
+        }
+        let lvl_val = level_pct.to_f32() / 100.0
+        ui.kit.progress_bar(mut v, "mic_lvl", lvl_val, 0.0, .Dark)
+    }
+}
+
+/// Renders one cell of the 13-note mastery/speed strip (never highlighting the active note).
+priv fn draw_stat_cell(mut v: ui.View<Msg>, step: u64, st: NoteStats, level: u64, t: ui.Theme) {
+    let in_level = level_contains_step(level, step)
+    let lvl_done = in_level && level_note_mastered(level, st)
+    let time_str: str = if st.hits > 0u64 {
+        format_rt_short(st.ema_ms.to_u64())
+    } else if st.misses > 0u64 || st.skips > 0u64 {
+        "!"
+    } else {
+        "—"
+    }
+    let (cell_bg, cell_border, label_color, time_color): (ui.Color, ui.Color, ui.Color, ui.Color) = if !in_level {
+        (t.bg, t.border, t.muted, t.muted)
+    } else if lvl_done {
+        (
+            ui.Color.from_rgb(0x16a34au32, 0.18),
+            ui.Color.from_rgb(0x22c55eu32, 0.55),
+            t.text,
+            ui.Color.from_rgb(0x4ade80u32, 1.0),
+        )
+    } else {
+        match st.mastery() {
+            .Unseen => (t.bg, t.border, t.muted, t.muted)
+            .Mastered => (
+                ui.Color.from_rgb(0x16a34au32, 0.12),
+                ui.Color.from_rgb(0x22c55eu32, 0.35),
+                t.text,
+                ui.Color.from_rgb(0x4ade80u32, 1.0),
+            )
+            .Learning => (
+                ui.Color.from_rgb(0xf59e0bu32, 0.16),
+                ui.Color.from_rgb(0xf59e0bu32, 0.50),
+                t.text,
+                ui.Color.from_rgb(0xfbbf24u32, 1.0),
+            )
+            .Hard => (
+                ui.Color.from_rgb(0xef4444u32, 0.18),
+                ui.Color.from_rgb(0xef4444u32, 0.55),
+                t.text,
+                ui.Color.from_rgb(0xf87171u32, 1.0),
+            )
+        }
+    }
+    let cell_st = v.style(ui.Style {
+        bg: .Some(cell_bg)
+        border: .Some(cell_border)
+        border_w: 1.0
+        radius: 6.0
+        opacity: if in_level { 1.0 } else { 0.28 }
+        transition: .Curve(motion.SNAP.enter)
+    })
+    let lbl_st = v.style(ui.Style {
+        font: ui.Font.sized(10.0, ui.FACE_SEMIBOLD)
+        color: .Some(label_color)
+    })
+    let tm_st = v.style(ui.Style {
+        font: ui.Font.sized(9.5, ui.FACE_REGULAR)
+        color: .Some(time_color)
+    })
+    v.col("st_${step}", ui.Box { w: .Fill, h: .Fixed(38.0), align: .Center, justify: .Center, gap: 2.0, style: cell_st }) { mut v =>
+        v.text("n", note_short_label(step), lbl_st)
+        v.text("t", time_str, tm_st)
+    }
+}
+
+/// Renders a compact level selector pill (locked levels appear dimmed and non-clickable).
+priv fn draw_level_pill(mut v: ui.View<Msg>, level: u64, label: str, active: u64, unlocked: u64, t: ui.Theme) {
+    let is_active = level == active
+    let is_free = level == LEVEL_FREE
+    let is_unlocked = is_free || level <= unlocked
+    let is_done = !is_free && level < unlocked
+    let (bg, border, fg, opacity): (ui.Color, ui.Color, ui.Color, f32) = if is_active {
+        (t.accent, t.accent, ui.Color.from_rgb(0xffffffu32, 1.0), 1.0)
+    } else if !is_unlocked {
+        (t.bg, t.border, t.muted, 0.35)
+    } else if is_done {
+        (
+            ui.Color.from_rgb(0x16a34au32, 0.18),
+            ui.Color.from_rgb(0x22c55eu32, 0.55),
+            ui.Color.from_rgb(0x4ade80u32, 1.0),
+            1.0,
+        )
+    } else {
+        (t.bg, t.border, t.text, 1.0)
+    }
+    let pill_st = v.style(ui.Style {
+        bg: .Some(bg)
+        border: .Some(border)
+        border_w: 1.0
+        radius: 6.0
+        pad: ui.Insets.xy(8.0, 3.0)
+        opacity
+    })
+    let txt_st = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
+        color: .Some(fg)
+    })
+    v.row("lp_${level}", ui.Box { w: .Hug, h: .Hug, align: .Center, style: pill_st }) { mut v =>
+        if is_unlocked && !is_active {
+            v.on_click(.SelectLevel(level))
+        }
+        v.text("t", label, txt_st)
+    }
+}
+
+/// Renders the treble-clef staff, level progress bar, feedback badge, keys, and stats strip.
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let spring_val = v.spring("fx", s.effect_count.to_f32(), motion.REFLOW)
+    let fx_progress: f32 = if s.effect_count == 0u64 {
+        1.0
+    } else {
+        ui.clamp01(spring_val - (s.effect_count - 1u64).to_f32())
+    }
+    let fx_kind: StaffEffectKind = match s.flash {
+        .Correct { .. } | .LevelUp { .. } => .Correct
+        .Wrong { .. } => .Wrong
+        _ => .None
+    }
+    let guides_on = s.show_guides || s.misses_this_note > 0u64
+
+    let root_st = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(22.0) })
+    let title_st = v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD) })
+    let muted_st = v.style(ui.Style { color: .Some(t.muted) })
+    let (card_border, card_border_w): (ui.Color, f32) = match s.flash {
+        .Correct { .. } | .LevelUp { .. } => (ui.Color.from_rgb(0x22c55eu32, 1.0), 2.0)
+        .Wrong { .. } => (ui.Color.from_rgb(0xef4444u32, 1.0), 2.0)
+        _ => (t.border, 1.0)
+    }
+    let card_st = v.style(ui.Style {
+        radius: 12.0
+        corners: .Squircle
+        bg: .Some(ui.Color.from_rgb(0xf7f5efu32, 1.0))
+        border_w: card_border_w
+        border: .Some(card_border)
+        pad: ui.Insets.xy(16.0, 10.0)
+        transition: .Curve(motion.SNAP.enter)
+    })
+    let lvl_card_st = v.style(ui.Style {
+        radius: 10.0
+        bg: .Some(t.surface)
+        border_w: 1.0
+        border: .Some(t.border)
+        pad: ui.Insets.xy(12.0, 8.0)
+    })
+    let stats_card_st = v.style(ui.Style {
+        radius: 10.0
+        bg: .Some(t.surface)
+        border_w: 1.0
+        border: .Some(t.border)
+        pad: ui.Insets.xy(12.0, 10.0)
+    })
+    let stats_title_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
+    let stats_sub_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.muted) })
+
+    let score_text: str = if s.correct > 0u64 {
+        "Oikein ${s.correct}/${s.attempts}  ·  Putki ${s.streak}  ·  Ka ${format_rt(s.total_solved_ms / s.correct)}"
+    } else {
+        "Oikein ${s.correct}/${s.attempts}  ·  Putki ${s.streak}"
+    }
+    let labels: [str; 7] = ["C", "D", "E", "F", "G", "A", "H"]
+    let run_btn = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
+    let guides_btn = ui.kit.ButtonStyle {
+        kind: if s.show_guides { .Primary } else { .Secondary }
+        size: .Sm
+        radius: 6.0
+    }
+    let piano_btn = ui.kit.ButtonStyle {
+        kind: if s.piano_mode { .Primary } else { .Secondary }
+        size: .Sm
+        radius: 6.0
+    }
+    let mic_btn = ui.kit.ButtonStyle {
+        kind: if s.mic_mode { .Primary } else { .Secondary }
+        size: .Sm
+        radius: 6.0
+    }
+    let sound_btn = ui.kit.ButtonStyle {
+        kind: if s.sound_enabled { .Primary } else { .Secondary }
+        size: .Sm
+        radius: 6.0
+    }
+    let skip_btn = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
+    let reset_btn = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0 }
+
+    v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root_st }) { mut v =>
+        if s.piano_mode {
+            bind_note_key(mut v, 'a', 'A', 0u64, false)
+            bind_note_key(mut v, 'w', 'W', 1u64, false)
+            bind_note_key(mut v, 's', 'S', 2u64, false)
+            bind_note_key(mut v, 'e', 'E', 3u64, false)
+            bind_note_key(mut v, 'd', 'D', 4u64, false)
+            bind_note_key(mut v, 'f', 'F', 5u64, false)
+            bind_note_key(mut v, 't', 'T', 6u64, false)
+            bind_note_key(mut v, 'g', 'G', 7u64, false)
+            bind_note_key(mut v, 'y', 'Y', 8u64, false)
+            bind_note_key(mut v, 'h', 'H', 9u64, false)
+            bind_note_key(mut v, 'u', 'U', 10u64, false)
+            bind_note_key(mut v, 'j', 'J', 11u64, false)
+        } else {
+            bind_note_key(mut v, 'c', 'C', 0u64, false)
+            bind_note_key(mut v, 'd', 'D', 2u64, false)
+            bind_note_key(mut v, 'e', 'E', 4u64, false)
+            bind_note_key(mut v, 'f', 'F', 5u64, false)
+            bind_note_key(mut v, 'g', 'G', 7u64, false)
+            bind_note_key(mut v, 'a', 'A', 9u64, false)
+            bind_note_key(mut v, 'h', 'H', 11u64, false)
+            bind_note_key(mut v, 'b', 'B', 11u64, true)
+        }
+        v.key(ui.KeyIn.Char { ch: '1' }, ui.Mods {}, .SelectLevel(0u64))
+        v.key(ui.KeyIn.Char { ch: '2' }, ui.Mods {}, .SelectLevel(1u64))
+        v.key(ui.KeyIn.Char { ch: '3' }, ui.Mods {}, .SelectLevel(2u64))
+        v.key(ui.KeyIn.Char { ch: '4' }, ui.Mods {}, .SelectLevel(3u64))
+        v.key(ui.KeyIn.Char { ch: '5' }, ui.Mods {}, .SelectLevel(4u64))
+        v.key(ui.KeyIn.Char { ch: '0' }, ui.Mods {}, .SelectLevel(LEVEL_FREE))
+        bind_action_key(mut v, 'r', 'R', .StartRun)
+        bind_action_key(mut v, 'k', 'K', .ToggleGuides)
+        bind_action_key(mut v, 'p', 'P', .TogglePiano)
+        bind_action_key(mut v, 'i', 'I', .ToggleMic)
+        bind_action_key(mut v, 'm', 'M', .ToggleSound)
+        v.key(ui.KeyIn.Space, ui.Mods {}, .Skip)
+        v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
+
+        v.row("header", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.text("title", "Nuottivisa", title_st)
+            ui.kit.badge(mut v, "clef_badge", "G-avain", .Accent, .Dark)
+            if s.piano_mode {
+                ui.kit.badge(mut v, "piano_badge", "Piano", .Neutral, .Dark)
+            }
+            if s.mic_mode {
+                let mic_kind = if s.mic_status == .Unavailable { ui.kit.BadgeTone.Warn } else { ui.kit.BadgeTone.Ok }
+                ui.kit.badge(mut v, "mic_badge", "Mikrofoni", mic_kind, .Dark)
+            }
+            if s.unlocked_level >= LEVEL_COUNT {
+                ui.kit.badge(mut v, "master_badge", "Mestari ★", .Ok, .Dark)
+            }
+            if s.prompt.len > 1u64 {
+                match s.prompt.dir {
+                    .Ascending => ui.kit.badge(mut v, "run_badge", "Nouseva ↗ ${s.cursor + 1}/${s.prompt.len}", .Link, .Dark)
+                    .Descending => ui.kit.badge(mut v, "run_badge", "Laskeva ↘ ${s.cursor + 1}/${s.prompt.len}", .Warn, .Dark)
+                    .Single => {}
+                }
+            }
+            v.space()
+            v.text("score", score_text, muted_st)
+        }
+
+        v.col("level_card", ui.Box { gap: 7.0, style: lvl_card_st }) { mut v =>
+            let (done, total) = level_progress(s.active_level, s.stats)
+            let lvl_heading: str = if s.active_level == LEVEL_FREE {
+                "Vapaa harjoitus"
+            } else {
+                "Taso ${s.active_level + 1}: ${level_name(s.active_level)}"
+            }
+            let lvl_goal: str = if s.active_level == LEVEL_FREE {
+                "kaikki 13 nuottia"
+            } else {
+                "${done}/${total}  ·  ≤ ${format_rt(level_target_ms(s.active_level))}"
+            }
+            v.row("lvl_top", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                v.text("lvl_t", lvl_heading, stats_title_st)
+                v.text("lvl_g", lvl_goal, stats_sub_st)
+                v.space()
+                v.row("lvl_pills", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 4.0 }) { mut v =>
+                    draw_level_pill(mut v, 0u64, "1", s.active_level, s.unlocked_level, t)
+                    draw_level_pill(mut v, 1u64, "2", s.active_level, s.unlocked_level, t)
+                    draw_level_pill(mut v, 2u64, "3", s.active_level, s.unlocked_level, t)
+                    draw_level_pill(mut v, 3u64, "4", s.active_level, s.unlocked_level, t)
+                    draw_level_pill(mut v, 4u64, "5", s.active_level, s.unlocked_level, t)
+                    draw_level_pill(mut v, LEVEL_FREE, "Vapaa", s.active_level, s.unlocked_level, t)
+                }
+            }
+            if s.active_level < LEVEL_COUNT && total > 0u64 {
+                let target_pct = done.to_f32() / total.to_f32()
+                let bar_val = v.spring("lvl_prog", target_pct, motion.REFLOW)
+                ui.kit.progress_bar(mut v, "lvl_bar", bar_val, 0.0, .Dark)
+            }
+        }
+
+        v.col("staff_card", ui.Box { align: .Center, style: card_st }) { mut v =>
+            v.canvas_static("staff", ui.Size { w: STAFF_W, h: STAFF_H }) { mut c =>
+                paint_staff(
+                    s.prompt,
+                    s.cursor,
+                    StaffEffect { kind: fx_kind, progress: fx_progress },
+                    guides_on,
+                    mut c,
+                )
+            }
+        }
+
+        v.row("feedback_row", ui.Box { h: .Fixed(36.0), align: .Center, gap: 10.0 }) { mut v =>
+            match s.flash {
+                .Correct { chosen, solved, rt_ms, is_best, .. } => {
+                    let badge_st = v.style(ui.Style {
+                        bg: .Some(ui.Color.from_rgb(0x16a34au32, 1.0))
+                        radius: 6.0
+                        pad: ui.Insets.xy(10.0, 3.0)
+                        scale: 1.08
+                        transition: .Curve(motion.POP.enter)
+                    })
+                    let badge_txt = v.style(ui.Style {
+                        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+                        color: .Some(ui.Color.from_rgb(0xffffffu32, 1.0))
+                    })
+                    let msg_st = v.style(ui.Style {
+                        font: ui.Font.sized(14.0, ui.FACE_MEDIUM)
+                        color: .Some(ui.Color.from_rgb(0x4ade80u32, 1.0))
+                    })
+                    let best_tag = if is_best { "  ·  Ennätys!" } else { "" }
+                    v.row("pill", ui.Box { w: .Hug, h: .Hug, align: .Center, style: badge_st }) { mut v =>
+                        v.text("ch", chosen, badge_txt)
+                    }
+                    v.text("msg", "Oikein! ${solved}  ·  ${format_rt(rt_ms)}${best_tag}", msg_st)
+                }
+                .LevelUp { cleared_level, next_level, all_done } => {
+                    let badge_lbl: str = if all_done { "Mestari ★" } else { "Taso ${cleared_level + 1} ✓" }
+                    let badge_st = v.style(ui.Style {
+                        bg: .Some(ui.Color.from_rgb(0x16a34au32, 1.0))
+                        radius: 6.0
+                        pad: ui.Insets.xy(10.0, 3.0)
+                        scale: 1.08
+                        transition: .Curve(motion.POP.enter)
+                    })
+                    let badge_txt = v.style(ui.Style {
+                        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+                        color: .Some(ui.Color.from_rgb(0xffffffu32, 1.0))
+                    })
+                    let msg_st = v.style(ui.Style {
+                        font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD)
+                        color: .Some(ui.Color.from_rgb(0x4ade80u32, 1.0))
+                    })
+                    let txt: str = if all_done {
+                        "Kaikki 5 taitotasoa suoritettu — G-avain hallussa!"
+                    } else {
+                        "Taso ${cleared_level + 1} läpi! Avattiin Taso ${next_level + 1}: ${level_name(next_level)}."
+                    }
+                    v.row("pill", ui.Box { w: .Hug, h: .Hug, align: .Center, style: badge_st }) { mut v =>
+                        v.text("ch", badge_lbl, badge_txt)
+                    }
+                    v.text("msg", txt, msg_st)
+                }
+                .Wrong { chosen, hint, .. } => {
+                    let badge_st = v.style(ui.Style {
+                        bg: .Some(ui.Color.from_rgb(0xdc2626u32, 1.0))
+                        radius: 6.0
+                        pad: ui.Insets.xy(10.0, 3.0)
+                        scale: 0.94
+                        transition: .Curve(motion.POP.enter)
+                    })
+                    let badge_txt = v.style(ui.Style {
+                        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+                        color: .Some(ui.Color.from_rgb(0xffffffu32, 1.0))
+                    })
+                    let msg_st = v.style(ui.Style {
+                        font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+                        color: .Some(ui.Color.from_rgb(0xf87171u32, 1.0))
+                    })
+                    v.row("pill", ui.Box { w: .Hug, h: .Hug, align: .Center, style: badge_st }) { mut v =>
+                        v.text("ch", chosen, badge_txt)
+                    }
+                    v.text("msg", "Väärin — ${hint}", msg_st)
+                }
+                .Skipped { solved } => {
+                    ui.kit.badge(mut v, "skip_pill", "Ohitettu", .Neutral, .Dark)
+                    let msg_st = v.style(ui.Style {
+                        font: ui.Font.sized(13.5, ui.FACE_REGULAR)
+                        color: .Some(t.muted)
+                    })
+                    v.text("msg", "Nuotti oli ${solved}. Harjoitellaan se ryppäänä!", msg_st)
+                }
+                .Idle => {
+                    let prompt_txt: str = if s.prompt.len > 1u64 && s.cursor > 0u64 {
+                        let prev_note = s.prompt.notes[s.cursor - 1u64]
+                        let dir_word = match s.prompt.dir {
+                            .Ascending => "ylös"
+                            _ => "alas"
+                        }
+                        "Seuraava askel ${dir_word} nuotista ${note_short_label(prev_note)}."
+                    } else if s.mic_mode {
+                        if s.mic_status == .Unavailable {
+                            "Mikrofonia ei voitu avata — tarkista pw-record / arecord / ffmpeg."
+                        } else if s.last_summary.is_empty() {
+                            "Soita nuotti kitaralla tai muulla soittimella (mikä tahansa oktaavi kelpaa)."
+                        } else {
+                            "${s.last_summary}  ·  Soita seuraava nuotti"
+                        }
+                    } else if s.last_summary.is_empty() {
+                        if s.piano_mode {
+                            "Piano: A–J = valkoiset (C–H), W/E/T/Y/U = mustat (C#–A#)  ·  P = kirjaimet"
+                        } else {
+                            "Paina kirjainta (C–H / B)  ·  P = piano  ·  M = ääni  ·  R = rypäs  ·  K = kiintopisteet"
+                        }
+                    } else {
+                        "${s.last_summary}  ·  Paina seuraavan nuotin kirjainta"
+                    }
+                    let msg_st = v.style(ui.Style {
+                        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+                        color: .Some(t.muted)
+                    })
+                    v.text("msg", prompt_txt, msg_st)
+                }
+            }
+        }
+
+        if s.piano_mode {
+            draw_piano_keyboard(mut v, s.flash, s.show_guides)
+        } else {
+            v.row("keys", ui.Box { gap: 8.0 }) { mut v =>
+                for pitch in 0..PITCH_COUNT {
+                    draw_note_key(mut v, pitch_to_pc(pitch), labels[pitch], s.flash, t)
+                }
+            }
+        }
+
+        if s.mic_mode {
+            draw_mic_bar(mut v, s.mic_status, s.mic_level_pct, s.mic_hold_pct, s.mic_detected, t)
+        }
+
+        v.col("stats_card", ui.Box { gap: 8.0, style: stats_card_st }) { mut v =>
+            v.row("stats_head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                v.text("st_title", "Nopeus", stats_title_st)
+                let summary_txt: str = match s.last_rt_ms {
+                    .Some(ms) => "Viimeisin ${format_rt(ms)}  ·  Nopein ${format_rt(s.best_rt_ms)}"
+                    .None => if s.correct > 0u64 {
+                        "Jatkettu  ·  Nopein ${format_rt(s.best_rt_ms)}"
+                    } else {
+                        "Vastaa nähdäksesi nopeus- ja harjoitustilastot"
+                    }
+                }
+                v.text("st_sum", summary_txt, stats_sub_st)
+                v.space()
+                let hard_txt = hardest_notes_summary_for_level(s.stats, s.active_level)
+                if !hard_txt.is_empty() {
+                    let hard_color = if hard_txt == "Kaikki harjoitellut hallussa!" {
+                        ui.Color.from_rgb(0x4ade80u32, 1.0)
+                    } else {
+                        ui.Color.from_rgb(0xfbbf24u32, 1.0)
+                    }
+                    let hard_st = v.style(ui.Style {
+                        font: ui.Font.sized(11.5, ui.FACE_MEDIUM)
+                        color: .Some(hard_color)
+                    })
+                    v.text("st_hard", hard_txt, hard_st)
+                }
+            }
+            v.row("note_strip", ui.Box { gap: 3.0 }) { mut v =>
+                for step in 0..NOTE_COUNT {
+                    draw_stat_cell(mut v, step, s.stats[step], s.active_level, t)
+                }
+            }
+        }
+
+        v.row("footer", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            ui.kit.button(mut v, "run_btn", "Rypäs (R)", run_btn, .Dark, .StartRun)
+            ui.kit.button(mut v, "guides_btn", "Kiintopisteet (K)", guides_btn, .Dark, .ToggleGuides)
+            ui.kit.button(mut v, "piano_btn", "Piano (P)", piano_btn, .Dark, .TogglePiano)
+            ui.kit.button(mut v, "mic_btn", "Mikrofoni (I)", mic_btn, .Dark, .ToggleMic)
+            ui.kit.button(mut v, "sound_btn", "Ääni (M)", sound_btn, .Dark, .ToggleSound)
+            v.space()
+            ui.kit.button(mut v, "reset", "Nollaa", reset_btn, .Dark, .ResetStats)
+            ui.kit.button(mut v, "skip", "Ohita", skip_btn, .Dark, .Skip)
+        }
+    }
+}
+
+priv fn advance_to_next(mut s: State, now_ns: u64) {
+    let cur_step = s.active_step()
+    match s.flash {
+        .LevelUp { next_level, all_done, .. } => {
+            if !all_done {
+                s.active_level = next_level
+            }
+            s.last_summary = if all_done {
+                "Kaikki 5 taitotasoa suoritettu! ★"
+            } else {
+                "Taso ${next_level + 1}: ${level_name(next_level)}"
+            }
+            s.pending_advance = false
+            s.misses_this_note = 0u64
+            s.rescue_target = .None
+            s.prompt = single_prompt(pick_adaptive_note_for_level(mut s.rng, s.stats, s.active_level, cur_step, s.prev_step))
+            s.cursor = 0u64
+            s.prev_step = .Some(cur_step)
+            s.note_shown_ns = now_ns
+            s.flash = .Idle
+            return
+        }
+        _ => {}
+    }
+    let rt_suffix = match s.last_rt_ms {
+        .Some(ms) => " (${format_rt(ms)})"
+        .None => ""
+    }
+    s.last_summary = "Edellinen: ${note_full_label(cur_step)}${rt_suffix} ✓"
+    s.pending_advance = false
+    s.misses_this_note = 0u64
+    if s.cursor + 1u64 < s.prompt.len {
+        s.cursor += 1u64
+    } else {
+        let rescue = s.rescue_target
+        s.rescue_target = .None
+        s.prompt = pick_next_prompt_for_level(mut s.rng, s.stats, s.active_level, cur_step, s.prev_step, rescue)
+        s.cursor = 0u64
+        s.prev_step = .Some(cur_step)
+    }
+    s.note_shown_ns = now_ns
+    s.flash = .Idle
+}
+
+/// Applies one user or timer message at monotonic time `now_ns` (nanoseconds).
+/// Applies one user or timer message at monotonic time `now_ns` (nanoseconds).
+pub fn on_at_cmds(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, now_ns: u64) {
+    match move msg {
+        .Guess { pc, pressed_b } => {
+            if s.pending_advance { return }
+            let step = s.active_step()
+            s.attempts += 1u64
+            s.effect_count += 1u64
+            s.effect_gen += 1u64
+            let chosen = pc_label(pc, pressed_b)
+            if is_correct_pc(step, pc) {
+                let rt_ms = elapsed_ms(s.note_shown_ns, now_ns)
+                let is_best = s.correct >= 2u64 && (s.best_rt_ms == 0u64 || rt_ms < s.best_rt_ms)
+                let st = s.stats[step]
+                st.record_hit(rt_ms)
+                s.stats[step] = st
+                let solved = note_full_label(step)
+                s.correct += 1u64
+                s.streak += 1u64
+                if s.streak > s.best_streak { s.best_streak = s.streak }
+                s.total_solved_ms += rt_ms
+                s.last_rt_ms = .Some(rt_ms)
+                if s.best_rt_ms == 0u64 || rt_ms < s.best_rt_ms {
+                    s.best_rt_ms = rt_ms
+                }
+                let leveled_up = s.active_level < LEVEL_COUNT
+                    && s.unlocked_level <= s.active_level
+                    && level_is_complete(s.active_level, s.stats)
+                if leveled_up {
+                    let cleared = s.active_level
+                    s.unlocked_level = cleared + 1u64
+                    let all_done = s.unlocked_level >= LEVEL_COUNT
+                    let next_lvl = if all_done { cleared } else { cleared + 1u64 }
+                    s.rescue_target = .None
+                    s.pending_advance = true
+                    s.flash = .LevelUp { cleared_level: cleared, next_level: next_lvl, all_done }
+                    cmds.after(std.time.millis(1400), .Advance(s.effect_gen))
+                } else {
+                    if s.prompt.len == 1u64 && s.misses_this_note >= 2u64 {
+                        s.rescue_target = .Some(step)
+                    }
+                    let delay_ms: i64 = if s.cursor + 1u64 < s.prompt.len { 240 } else { 480 }
+                    s.pending_advance = true
+                    s.flash = .Correct { pc, chosen, solved, rt_ms, is_best }
+                    cmds.after(std.time.millis(delay_ms), .Advance(s.effect_gen))
+                }
+            } else {
+                let st = s.stats[step]
+                st.record_miss()
+                s.stats[step] = st
+                s.misses_this_note += 1u64
+                s.streak = 0u64
+                let hint = build_wrong_hint(s)
+                s.flash = .Wrong { pc, chosen, hint }
+                cmds.after(std.time.millis(900), .ClearFlash(s.effect_gen))
+            }
+        }
+        .Advance(gen) => {
+            if s.pending_advance && gen == s.effect_gen {
+                advance_to_next(mut s, now_ns)
+            }
+        }
+        .ClearFlash(gen) => {
+            if !s.pending_advance && gen == s.effect_gen {
+                s.flash = .Idle
+            }
+        }
+        .StartRun => {
+            let target = pick_hardest_target_for_level(s.stats, s.active_level, s.active_step())
+            s.prompt = build_guided_run_for_level(mut s.rng, target, s.active_level)
+            s.cursor = 0u64
+            s.misses_this_note = 0u64
+            s.pending_advance = false
+            s.rescue_target = .None
+            s.effect_gen += 1u64
+            s.note_shown_ns = now_ns
+            s.flash = .Idle
+        }
+        .ToggleGuides => {
+            s.show_guides = !s.show_guides
+        }
+        .TogglePiano => {
+            s.piano_mode = !s.piano_mode
+        }
+        .ToggleMic => {
+            s.mic_mode = !s.mic_mode
+            s.mic_level_pct = 0u8
+            s.mic_hold_pct = 0u8
+            s.mic_detected = .None
+            s.mic_status = if s.mic_mode { .Listening } else { .Off }
+        }
+        .MicTick => {}
+        .MicUpdate { status, level_pct, hold_pct, detected } => {
+            if s.mic_mode {
+                s.mic_status = status
+                s.mic_level_pct = level_pct
+                s.mic_hold_pct = hold_pct
+                s.mic_detected = detected
+            }
+        }
+        .ToggleSound => {
+            s.sound_enabled = !s.sound_enabled
+        }
+        .SelectLevel(target_level) => {
+            let allowed = target_level == LEVEL_FREE || (target_level < LEVEL_COUNT && target_level <= s.unlocked_level)
+            if allowed {
+                s.active_level = target_level
+                s.prompt = single_prompt(pick_adaptive_note_for_level(mut s.rng, s.stats, target_level, NOTE_COUNT, .None))
+                s.cursor = 0u64
+                s.misses_this_note = 0u64
+                s.rescue_target = .None
+                s.pending_advance = false
+                s.effect_gen += 1u64
+                s.note_shown_ns = now_ns
+                s.flash = .Idle
+                s.last_summary = ""
+            }
+        }
+        .Skip => {
+            if s.pending_advance {
+                s.effect_gen += 1u64
+                advance_to_next(mut s, now_ns)
+            } else {
+                let step = s.active_step()
+                let was_single = s.prompt.len == 1u64
+                let st = s.stats[step]
+                st.record_skip()
+                s.stats[step] = st
+                let solved = note_full_label(step)
+                s.attempts += 1u64
+                s.streak = 0u64
+                s.misses_this_note = 0u64
+                s.rescue_target = .None
+                s.effect_gen += 1u64
+                s.prompt = if was_single {
+                    pick_next_prompt_for_level(mut s.rng, s.stats, s.active_level, step, s.prev_step, .Some(step))
+                } else {
+                    pick_next_prompt_for_level(mut s.rng, s.stats, s.active_level, step, s.prev_step, .None)
+                }
+                s.cursor = 0u64
+                s.prev_step = .Some(step)
+                s.note_shown_ns = now_ns
+                s.flash = .Skipped { solved }
+            }
+        }
+        .ResetStats => {
+            s.correct = 0u64
+            s.attempts = 0u64
+            s.streak = 0u64
+            s.best_streak = 0u64
+            s.stats = empty_stats()
+            s.active_level = 0u64
+            s.unlocked_level = 0u64
+            s.last_rt_ms = .None
+            s.total_solved_ms = 0u64
+            s.best_rt_ms = 0u64
+            s.last_summary = ""
+            s.prompt = single_prompt(level_first_step(mut s.rng, 0u64))
+            s.cursor = 0u64
+            s.misses_this_note = 0u64
+            s.rescue_target = .None
+            s.flash = .Idle
+            s.pending_advance = false
+            s.effect_gen += 1u64
+            s.note_shown_ns = now_ns
+        }
+        .Quit => {
+            cmds.quit()
+        }
+    }
+}
+
+priv fn os_seed() -> u64 needs { std.sys.Random } {
+    let raw: Vec<u8> = try { std.sys.Random.bytes(8u64)? } catch { std.os.Errno { .. } => [] }
+    if raw.len() < 8u64 { return 0x4e4f_5445_5155_495au64 }
+    let seed: u64 = 0u64
+    for i in 0..8u64 {
+        seed = (seed << 8u64) | raw[i].to_u64()
+    }
+    seed
+}
+
+@derive(Copy, Eq)
+priv enum SoundReq {
+    None
+    Clean(u64)
+    Wrong(u64)
+    Fanfare
+    Stop
+}
+
+priv struct AppState {
+    state: State
+    save_path: Option<str>
+    pending_sound: SoundReq
+}
+
+priv fn app_update(
+    mut a: AppState,
+    move msg: Msg,
+    mut cmds: ui.Cmds<Msg>,
+) needs { std.sys.Clock, std.sys.Fs } {
+    let active_before = a.state.active_step()
+    let prev_level = a.state.active_level
+    let was_pending = a.state.pending_advance
+    let guess_pc: Option<u64> = match msg {
+        .Guess { pc, .. } => .Some(pc)
+        _ => .None
+    }
+    let is_toggle_sound = msg is .ToggleSound
+    let should_save = match msg {
+        .Guess { .. } | .Skip | .ToggleGuides | .TogglePiano | .ToggleSound | .SelectLevel(_) | .ResetStats => true
+        _ => false
+    }
+    on_at_cmds(mut a.state, move msg, mut cmds, std.sys.Clock.now())
+    if should_save || a.state.active_level != prev_level {
+        if a.save_path is .Some(p) {
+            let _ = save_stats_to(p, a.state)
+        }
+    }
+    if is_toggle_sound && !a.state.sound_enabled {
+        a.pending_sound = .Stop
+    } else if a.state.sound_enabled && !was_pending {
+        if guess_pc is .Some(pc) {
+            if a.state.flash is .LevelUp { .. } {
+                a.pending_sound = .Fanfare
+            } else if a.state.flash is .Correct { .. } {
+                a.pending_sound = .Clean(active_before)
+            } else if a.state.flash is .Wrong { .. } {
+                a.pending_sound = .Wrong(nearest_semitone_for_pc(active_before, pc))
+            }
+        }
+    }
+}
+
+/// Native GUI entry point: `BLOOD_CC=wgpu-clang blood run note_quiz.main`.
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let seed = os_seed()
+        let start_ns = std.sys.Clock.now()
+        let save_path = resolve_stats_path()
+        let muted_by_env = std.sys.Env.var("BLOOD_NOTE_QUIZ_MUTE") == .Some("1")
+        let no_mic_by_env = muted_by_env || std.sys.Env.var("BLOOD_NOTE_QUIZ_NO_MIC") == .Some("1")
+        let player = SoundPlayer.open(resolve_sound_cache_dir())
+        defer SoundPlayer.close(move player)
+        let mic = MicCapture.new()
+        defer MicCapture.close(move mic)
+        let state = init_state(seed, start_ns)
+        if save_path is .Some(p) {
+            if load_stats_from(p) is .Some(saved) {
+                apply_saved_stats(mut state, saved)
+            }
+        }
+        let app = AppState { state, save_path, pending_sound: .None }
+        let runner = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer runner.close()
+        let opened = false
+        while runner.next(
+            mut app,
+            |a, mut sh| {
+                sh.window(ui.app.MAIN, "Nuottivisa — G-avain", 650.0, 740.0)
+                if a.state.mic_mode {
+                    sh.every("mic_poll", std.time.millis(25), .MicTick)
+                }
+            },
+            |_id, a, mut v| draw(a.state, mut v),
+            |mut a, move msg, mut cmds| app_update(mut a, move msg, mut cmds),
+        ) {
+            if !opened {
+                if !runner.is_open(ui.app.MAIN) { return 2u8 }
+                opened = true
+            }
+            if app.state.mic_mode && !mic.is_running() && !no_mic_by_env && app.state.mic_status != .Unavailable {
+                if !mic.start() {
+                    let _ = runner.send(
+                        mut app,
+                        ui.app.MAIN,
+                        .MicUpdate { status: .Unavailable, level_pct: 0u8, hold_pct: 0u8, detected: .None },
+                        |mut a, move msg, mut cmds| app_update(mut a, move msg, mut cmds),
+                    )
+                }
+            } else if !app.state.mic_mode && mic.is_running() {
+                mic.stop()
+            }
+            if app.state.mic_mode && mic.is_running() {
+                let now_ns = std.sys.Clock.now()
+                let poll = mic.poll(now_ns)
+                if poll.status != app.state.mic_status
+                    || poll.frame.level_pct != app.state.mic_level_pct
+                    || poll.frame.hold_pct != app.state.mic_hold_pct
+                    || poll.frame.detected != app.state.mic_detected
+                {
+                    let _ = runner.send(
+                        mut app,
+                        ui.app.MAIN,
+                        .MicUpdate {
+                            status: poll.status
+                            level_pct: poll.frame.level_pct
+                            hold_pct: poll.frame.hold_pct
+                            detected: poll.frame.detected
+                        },
+                        |mut a, move msg, mut cmds| app_update(mut a, move msg, mut cmds),
+                    )
+                }
+                if poll.frame.triggered_pc is .Some(pc) && !app.state.pending_advance {
+                    let _ = runner.send(
+                        mut app,
+                        ui.app.MAIN,
+                        .Guess { pc, pressed_b: false },
+                        |mut a, move msg, mut cmds| app_update(mut a, move msg, mut cmds),
+                    )
+                }
+            }
+            let req = app.pending_sound
+            app.pending_sound = .None
+            if !muted_by_env {
+                let now_sound = std.sys.Clock.now()
+                match req {
+                    .Clean(step) => {
+                        player.play_clean(step)
+                        if mic.is_running() { mic.mute_until(now_sound + MIC_ECHO_MUTE_NS) }
+                    }
+                    .Wrong(step) => {
+                        player.play_wrong(step)
+                        if mic.is_running() { mic.mute_until(now_sound + MIC_ECHO_MUTE_NS) }
+                    }
+                    .Fanfare => {
+                        player.play_fanfare()
+                        if mic.is_running() { mic.mute_until(now_sound + MIC_FANFARE_MUTE_NS) }
+                    }
+                    .Stop => player.stop()
+                    .None => {}
+                }
+            }
+        }
+        if !opened && runner.open_error_count() > 0u64 { return 2u8 }
+        0u8
+    }
+}

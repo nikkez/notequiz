@@ -1,0 +1,197 @@
+/// Persistent JSON storage for `note_quiz` timing, accuracy, and guide preferences.
+namespace note_quiz
+
+/// On-disk JSON format version checked during load.
+pub const STATS_SCHEMA_VERSION: u64 = 1u64
+
+/// Serializable timing and accuracy statistics for one note step (`0..NOTE_COUNT`).
+@derive(std.Json, Copy)
+pub struct SavedNote {
+    pub seen: u64 = 0u64
+    pub hits: u64 = 0u64
+    pub misses: u64 = 0u64
+    pub skips: u64 = 0u64
+    pub total_ms: u64 = 0u64
+    pub ema_ms: u64 = 0u64
+    pub best_ms: u64 = 0u64
+}
+
+/// Top-level JSON document persisted to `note_quiz/stats.json`.
+@derive(std.Json)
+pub struct SavedStats {
+    pub schema_version: u64 = STATS_SCHEMA_VERSION
+    pub correct: u64 = 0u64
+    pub attempts: u64 = 0u64
+    pub streak: u64 = 0u64
+    pub best_streak: u64 = 0u64
+    pub total_solved_ms: u64 = 0u64
+    pub best_rt_ms: u64 = 0u64
+    pub show_guides: bool = false
+    pub sound_enabled: bool = true
+    pub piano_mode: bool = false
+    pub active_level: u64 = 0u64
+    pub unlocked_level: u64 = 0u64
+    pub notes: Vec<SavedNote> = []
+}
+
+/// Resolves the stats file path from explicit environment variable values.
+pub fn resolve_stats_path_from(
+    xdg_data: Option<str>,
+    home: Option<str>,
+    local_app_data: Option<str>,
+) -> Option<str> {
+    if xdg_data is .Some(dir) && !dir.is_empty() {
+        return .Some(std.path.join(std.path.join(dir, "note_quiz"), "stats.json"))
+    }
+    if home is .Some(h) && !h.is_empty() {
+        let share = std.path.join(std.path.join(h, ".local"), "share")
+        return .Some(std.path.join(std.path.join(share, "note_quiz"), "stats.json"))
+    }
+    if local_app_data is .Some(lad) && !lad.is_empty() {
+        return .Some(std.path.join(std.path.join(lad, "note_quiz"), "stats.json"))
+    }
+    .None
+}
+
+/// Resolves the stats file path from the live environment (`XDG_DATA_HOME`, `HOME`, `LOCALAPPDATA`).
+pub fn resolve_stats_path() -> Option<str> needs { std.sys.Env } {
+    resolve_stats_path_from(
+        std.sys.Env.var("XDG_DATA_HOME"),
+        std.sys.Env.var("HOME"),
+        std.sys.Env.var("LOCALAPPDATA"),
+    )
+}
+
+/// Converts runtime quiz state into its serializable JSON representation.
+pub fn snapshot_stats(s: State) -> SavedStats {
+    let notes: Vec<SavedNote> = Vec.with_capacity<SavedNote>(NOTE_COUNT)
+    for i in 0..NOTE_COUNT {
+        let st = s.stats[i]
+        let ema: u64 = if st.ema_ms > 0.0 {
+            let rounded = (st.ema_ms + 0.5).to_u64()
+            if rounded > MAX_RT_MS { MAX_RT_MS } else { rounded }
+        } else {
+            0u64
+        }
+        notes.push(SavedNote {
+            seen: st.seen
+            hits: st.hits
+            misses: st.misses
+            skips: st.skips
+            total_ms: st.total_ms
+            ema_ms: ema
+            best_ms: st.best_ms
+        })
+    }
+    SavedStats {
+        schema_version: STATS_SCHEMA_VERSION
+        correct: s.correct
+        attempts: s.attempts
+        streak: s.streak
+        best_streak: s.best_streak
+        total_solved_ms: s.total_solved_ms
+        best_rt_ms: s.best_rt_ms
+        show_guides: s.show_guides
+        sound_enabled: s.sound_enabled
+        piano_mode: s.piano_mode
+        active_level: s.active_level
+        unlocked_level: s.unlocked_level
+        notes
+    }
+}
+
+/// Restores saved statistics into `s` and chooses an adaptive starting note when data exists.
+pub fn apply_saved_stats(mut s: State, saved: SavedStats) {
+    s.correct = saved.correct
+    s.attempts = saved.attempts
+    s.streak = saved.streak
+    s.best_streak = saved.best_streak
+    s.total_solved_ms = saved.total_solved_ms
+    s.best_rt_ms = if saved.best_rt_ms > MAX_RT_MS { MAX_RT_MS } else { saved.best_rt_ms }
+    s.show_guides = saved.show_guides
+    s.sound_enabled = saved.sound_enabled
+    s.piano_mode = saved.piano_mode
+
+    let count = if saved.notes.len() < NOTE_COUNT { saved.notes.len() } else { NOTE_COUNT }
+    let any_seen = false
+    for i in 0..count {
+        let n = saved.notes[i]
+        let clamped_ema = if n.ema_ms > MAX_RT_MS { MAX_RT_MS } else { n.ema_ms }
+        let clamped_best = if n.best_ms > MAX_RT_MS { MAX_RT_MS } else { n.best_ms }
+        let restored = NoteStats {
+            seen: n.seen
+            hits: n.hits
+            misses: n.misses
+            skips: n.skips
+            total_ms: n.total_ms
+            ema_ms: clamped_ema.to_f32()
+            best_ms: clamped_best
+        }
+        if restored.is_seen() { any_seen = true }
+        s.stats[i] = restored
+    }
+    if any_seen {
+        s.unlocked_level = recompute_unlocked_level(s.stats, saved.unlocked_level)
+    } else {
+        s.unlocked_level = if saved.unlocked_level > LEVEL_COUNT { LEVEL_COUNT } else { saved.unlocked_level }
+    }
+    s.active_level = if saved.active_level == LEVEL_FREE || (saved.active_level < LEVEL_COUNT && saved.active_level <= s.unlocked_level) {
+        saved.active_level
+    } else if s.unlocked_level < LEVEL_COUNT {
+        s.unlocked_level
+    } else {
+        LEVEL_COUNT - 1u64
+    }
+    s.prompt = single_prompt(pick_adaptive_note_for_level(mut s.rng, s.stats, s.active_level, NOTE_COUNT, .None))
+    s.cursor = 0u64
+}
+
+/// Atomically writes `s`'s statistics as pretty-printed JSON to `path` (`.tmp` + rename).
+/// Returns `true` on success and `false` on I/O failure so the GUI stays responsive.
+pub fn save_stats_to(path: str, s: State) -> bool needs { std.sys.Fs } {
+    let raw = std.json.encode<SavedStats>(snapshot_stats(s))
+    let body = try {
+        std.json.format_pretty(raw)?
+    } catch {
+        std.json.Bad { .. } => raw.clone()
+    }
+    let dir_ok = try {
+        let dir = std.path.parent(path)?
+        if !dir.is_empty() {
+            std.sys.Fs.make_dir_all(dir)?
+        }
+        true
+    } catch {
+        NotFound { .. } => true
+        std.sys.IoError { .. } => false
+    }
+    if !dir_ok { return false }
+
+    let tmp_path = "${path}.tmp"
+    try {
+        std.sys.write_text(tmp_path, body)?
+        std.sys.Fs.rename(tmp_path, path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Loads and schema-checks saved statistics from `path`, returning `.None` if absent or invalid.
+pub fn load_stats_from(path: str) -> Option<SavedStats> needs { std.sys.Fs } {
+    let text = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => return .None
+        Malformed { .. } => return .None
+    }
+    let doc = try {
+        std.json.decode<SavedStats>(text)?
+    } catch {
+        std.json.Bad { .. } => return .None
+    }
+    if doc.schema_version != STATS_SCHEMA_VERSION {
+        return .None
+    }
+    .Some(move doc)
+}
