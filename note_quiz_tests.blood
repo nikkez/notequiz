@@ -158,19 +158,19 @@ test "paint_staff renders 4-note run, landmark guides, and halo arcs without ove
     let idle = StaffEffect { kind: .None, progress: 1.0 }
 
     let c_single = ui.canvas.Ctx.new(bounds, 0u64)
-    paint_staff(single_prompt(4u64), 0u64, idle, false, mut c_single)
+    paint_staff(single_prompt(4u64), 0u64, idle, StaffOptions { show_guides: false, fluent_stage: false }, mut c_single)
     let single_strokes = c_single.len()
     assert single_strokes > 0u64
     assert c_single.dropped() == 0u64
 
     let c_guided = ui.canvas.Ctx.new(bounds, 0u64)
-    paint_staff(single_prompt(4u64), 0u64, idle, true, mut c_guided)
+    paint_staff(single_prompt(4u64), 0u64, idle, StaffOptions { show_guides: true, fluent_stage: false }, mut c_guided)
     assert c_guided.len() > single_strokes
     assert c_guided.dropped() == 0u64
 
     let run = NotePrompt { notes: [0u64, 1u64, 2u64, 3u64], len: 4u64, dir: .Ascending }
     let c_run = ui.canvas.Ctx.new(bounds, 0u64)
-    paint_staff(run, 2u64, StaffEffect { kind: .Correct, progress: 0.35 }, true, mut c_run)
+    paint_staff(run, 2u64, StaffEffect { kind: .Correct, progress: 0.35 }, StaffOptions { show_guides: true, fluent_stage: false }, mut c_run)
     assert c_run.len() > c_guided.len()
     assert c_run.tri_len() <= ui.canvas.CTX_TRIS
     assert c_run.dropped() == 0u64
@@ -812,4 +812,443 @@ test "ToggleMic and MicUpdate update state and render mic bar cleanly" {
     assert s.mic_level_pct == 0u8
     assert s.mic_hold_pct == 0u8
     assert s.mic_detected is .None
+}
+
+test "phrase catalog entries are valid, non-repeating in pitch class, and cover every level" {
+    for idx in 0..PHRASE_COUNT {
+        let p = phrase_at(idx)
+        for i in 0..PHRASE_LEN {
+            assert p[i] < NOTE_COUNT
+            if i + 1u64 < PHRASE_LEN {
+                assert step_to_pc(p[i]) != step_to_pc(p[i + 1u64])
+            }
+        }
+    }
+    assert format_phrase_notes([0u64, 2u64, 4u64, 7u64], 4u64) == "C4–E4–G4–C5"
+
+    let rng = std.rand.seeded(2026u64)
+    for lvl in 0..=LEVEL_FREE {
+        for target in 0..NOTE_COUNT {
+            if !level_contains_step(lvl, target) { continue }
+            let first = build_melodic_phrase_for_level(mut rng, target, lvl, .None)
+            assert first.len == PHRASE_LEN
+            assert first.dir is .Melodic
+            let has_target = false
+            for i in 0..PHRASE_LEN {
+                assert level_contains_step(lvl, first.notes[i])
+                if first.notes[i] == target { has_target = true }
+            }
+            assert has_target
+
+            let second = build_melodic_phrase_for_level(mut rng, target, lvl, .Some(first.notes))
+            assert second.len == PHRASE_LEN
+            assert second.dir is .Melodic
+            let same = second.notes[0u64] == first.notes[0u64]
+                && second.notes[1u64] == first.notes[1u64]
+                && second.notes[2u64] == first.notes[2u64]
+                && second.notes[3u64] == first.notes[3u64]
+            assert !same
+            let has_target2 = false
+            for i in 0..PHRASE_LEN {
+                assert level_contains_step(lvl, second.notes[i])
+                if second.notes[i] == target { has_target2 = true }
+            }
+            assert has_target2
+        }
+    }
+}
+
+test "render_phrase_wav and write_phrase_wav emit valid PCM16 WAV atomically" {
+    let notes: [u64; 4] = [0u64, 2u64, 4u64, 7u64]
+    let wav = render_phrase_wav(notes, 4u64)?
+    assert wav.len() > 90_000u64
+    assert wav[0u64] == 'R' && wav[1u64] == 'I' && wav[2u64] == 'F' && wav[3u64] == 'F'
+    assert wav[8u64] == 'W' && wav[9u64] == 'A' && wav[10u64] == 'V' && wav[11u64] == 'E'
+
+    provide { std.sys.MemFs } {
+        let dir = "/tmp/cache/note_quiz/tones_v1"
+        let .Some(path) = write_phrase_wav(dir, notes, 4u64) else { assert false; return }
+        assert std.sys.Fs.exists(path)?
+        assert !std.sys.Fs.exists("${path}.tmp")?
+    }
+}
+
+test "paint_staff renders melodic 4-note phrase slur cleanly without overflow" {
+    let bounds = ui.Rect.new(0.0, 0.0, STAFF_W, STAFF_H)
+    let low_high = NotePrompt { notes: [0u64, 4u64, 9u64, 12u64], len: 4u64, dir: .Melodic }
+    let c1 = ui.canvas.Ctx.new(bounds, 0u64)
+    paint_staff(low_high, 1u64, StaffEffect { kind: .Correct, progress: 0.4 }, StaffOptions { show_guides: true, fluent_stage: true }, mut c1)
+    assert c1.len() > 0u64
+    assert c1.tri_len() <= ui.canvas.CTX_TRIS
+    assert c1.dropped() == 0u64
+
+    let mid = NotePrompt { notes: [4u64, 7u64, 9u64, 7u64], len: 4u64, dir: .Melodic }
+    let c2 = ui.canvas.Ctx.new(bounds, 0u64)
+    paint_staff(mid, 3u64, StaffEffect { kind: .None, progress: 1.0 }, StaffOptions { show_guides: false, fluent_stage: false }, mut c2)
+    assert c2.len() > 0u64
+    assert c2.tri_len() <= ui.canvas.CTX_TRIS
+    assert c2.dropped() == 0u64
+}
+
+test "TogglePhraseMode, solving 4-note melody, level switching, and backward-compatible stats load" {
+    provide { std.sys.MemFs } {
+        let s = init_state(101u64, 1_000_000_000u64)
+        s.active_level = LEVEL_FREE
+        assert !s.phrase_mode
+        assert s.fluent_practice
+        let scene = ui.Scene.open<Msg>(64, 660.0, 780.0)
+        let shell = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+
+        // Toggle phrase mode on via 'l'.
+        scene.input_with(
+            mut s,
+            ui.Input.Key { key: ui.KeyIn.Char { ch: 'l' }, mods: ui.Mods {} },
+            draw,
+            |mut st, move m, move c| { on_at_cmds(mut st, move m, mut c, 1_100_000_000u64); move c },
+        )
+        assert s.phrase_mode
+        assert s.prompt.len == PHRASE_LEN
+        assert s.prompt.dir is .Melodic
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+
+        // Solve first note -> cursor advances to 1.
+        let p0 = s.prompt
+        let t_ns: u64 = 1_500_000_000u64
+        step_on(mut scene, mut s, .Guess { pc: step_to_pc(p0.notes[0u64]), pressed_b: false }, t_ns)
+        step_on(mut scene, mut s, .Advance(s.effect_gen), t_ns + 300_000_000u64)
+        assert s.cursor == 1u64
+
+        // Wrong guess at cursor 1 marks phrase_had_miss and produces a hint.
+        let wrong_pc = (step_to_pc(s.active_step()) + 3u64) % CHROMATIC_COUNT
+        step_on(mut scene, mut s, .Guess { pc: wrong_pc, pressed_b: false }, t_ns + 500_000_000u64)
+        assert s.phrase_had_miss
+        match s.flash {
+            .Wrong { hint, .. } => assert !hint.is_empty()
+            _ => assert false
+        }
+
+        // Finish remaining 3 notes -> stumbling enters fluent_stage on the SAME phrase.
+        let last_summary = ""
+        let entered_fluent = false
+        for idx in 1..4u64 {
+            let gt = t_ns + (idx + 1u64) * 1_000_000_000u64
+            step_on(mut scene, mut s, .Guess { pc: step_to_pc(p0.notes[idx]), pressed_b: false }, gt)
+            match s.flash {
+                .Correct { phrase_summary, next_fluent, first_fluent, .. } => {
+                    if idx == 3u64 {
+                        last_summary = phrase_summary.clone()
+                        assert next_fluent
+                        assert !first_fluent
+                        entered_fluent = true
+                    } else {
+                        assert phrase_summary.is_empty()
+                    }
+                }
+                .LevelUp { .. } => {}
+                _ => assert false
+            }
+            step_on(mut scene, mut s, .Advance(s.effect_gen), gt + 1_400_000_000u64)
+        }
+        assert last_summary == format_phrase_notes(p0.notes, PHRASE_LEN)
+        assert entered_fluent
+        assert s.fluent_stage
+        assert s.prompt.notes[0u64] == p0.notes[0u64]
+        assert s.prompt.notes[3u64] == p0.notes[3u64]
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+
+        // Noodling in fluent_stage does NOT penalize attempts or streak.
+        let attempts_before = s.attempts
+        let streak_before = s.streak
+        let noodle_pc = (step_to_pc(p0.notes[0u64]) + 1u64) % CHROMATIC_COUNT
+        step_on(mut scene, mut s, .Guess { pc: noodle_pc, pressed_b: false }, 8_000_000_000u64)
+        assert s.attempts == attempts_before
+        assert s.streak == streak_before
+        match s.flash {
+            .FluentNote { matched, .. } => assert matched == 0u64
+            _ => assert false
+        }
+
+        // Smooth play-through triggers FluentDone and Advance moves to a new phrase.
+        for idx in 0..4u64 {
+            let ft = 9_000_000_000u64 + idx * 600_000_000u64
+            step_on(mut scene, mut s, .Guess { pc: step_to_pc(p0.notes[idx]), pressed_b: false }, ft)
+            if idx == 3u64 {
+                match s.flash {
+                    .FluentDone { total_ms, .. } => assert total_ms == 1800u64
+                    _ => assert false
+                }
+            }
+        }
+        assert s.attempts == attempts_before
+        assert s.streak == streak_before
+        step_on(mut scene, mut s, .Advance(s.effect_gen), 12_500_000_000u64)
+        assert !s.fluent_stage
+        assert s.prompt.len == PHRASE_LEN
+        assert s.prompt.dir is .Melodic
+        assert s.cursor == 0u64
+        let repeated = s.prompt.notes[0u64] == p0.notes[0u64]
+            && s.prompt.notes[1u64] == p0.notes[1u64]
+            && s.prompt.notes[2u64] == p0.notes[2u64]
+            && s.prompt.notes[3u64] == p0.notes[3u64]
+        assert !repeated
+
+        // Solving a fresh phrase cleanly & fluently on first try skips fluent_stage directly.
+        let p1 = s.prompt
+        for idx in 0..4u64 {
+            let ct = 13_000_000_000u64 + idx * 600_000_000u64
+            step_on(mut scene, mut s, .Guess { pc: step_to_pc(p1.notes[idx]), pressed_b: false }, ct)
+            if idx == 3u64 {
+                match s.flash {
+                    .Correct { next_fluent, first_fluent, .. } => {
+                        assert first_fluent
+                        assert !next_fluent
+                    }
+                    _ => assert false
+                }
+            }
+            if idx < 3u64 {
+                step_on(mut scene, mut s, .Advance(s.effect_gen), ct + 240_000_000u64)
+            }
+        }
+        step_on(mut scene, mut s, .Advance(s.effect_gen), 16_500_000_000u64)
+        assert !s.fluent_stage
+        assert s.prompt.dir is .Melodic
+
+        // SelectLevel in phrase_mode keeps 4-note melodic phrases inside the chosen level.
+        step_on(mut scene, mut s, .SelectLevel(0u64), 17_000_000_000u64)
+        assert s.active_level == 0u64
+        assert s.prompt.len == PHRASE_LEN
+        assert s.prompt.dir is .Melodic
+        for i in 0..PHRASE_LEN {
+            assert level_contains_step(0u64, s.prompt.notes[i])
+        }
+
+        // ToggleFluent with 'v' key and persist both phrase_mode and fluent_practice.
+        scene.input_with(
+            mut s,
+            ui.Input.Key { key: ui.KeyIn.Char { ch: 'v' }, mods: ui.Mods {} },
+            draw,
+            |mut st, move m, move c| { on_at_cmds(mut st, move m, mut c, 17_100_000_000u64); move c },
+        )
+        assert !s.fluent_practice
+        let path = "/tmp/data/note_quiz/stats.json"
+        assert save_stats_to(path, s)
+        let .Some(loaded) = load_stats_from(path) else { assert false; return }
+        assert loaded.phrase_mode
+        assert !loaded.fluent_practice
+        let restored = init_state(55u64, 18_000_000_000u64)
+        apply_saved_stats(mut restored, loaded)
+        assert restored.phrase_mode
+        assert !restored.fluent_practice
+        assert restored.prompt.len == PHRASE_LEN
+        assert restored.prompt.dir is .Melodic
+
+        // Legacy schema_version:1 JSON without phrase_mode/fluent_practice loads cleanly with defaults.
+        let legacy = "{\"schema_version\":1,\"correct\":2,\"attempts\":3,\"streak\":1,\"best_streak\":2,\"total_solved_ms\":1600,\"best_rt_ms\":700,\"show_guides\":false,\"sound_enabled\":true,\"piano_mode\":false,\"active_level\":0,\"unlocked_level\":0,\"notes\":[]}"
+        let _ = try { std.sys.write_text(path, legacy)?; true } catch { std.sys.IoError { .. } => false }
+        let .Some(legacy_doc) = load_stats_from(path) else { assert false; return }
+        assert !legacy_doc.phrase_mode
+        assert legacy_doc.fluent_practice
+        assert legacy_doc.correct == 2u64
+    }
+}
+
+test "FluentMatcher recognizes smooth play-through after noodling, restarts, overlapping prefixes, and detects too-slow attempts" {
+    let m = FluentMatcher.new()
+    let p_cegc = NotePrompt { notes: [0u64, 2u64, 4u64, 7u64], len: 4u64, dir: .Melodic } // PCs: 0, 4, 7, 0
+
+    // Random warm-up notes never advance matched prefix.
+    assert m.push(p_cegc, 2u64, 1_000_000_000u64) == .Progress { matched: 0u64 }
+    assert m.push(p_cegc, 9u64, 1_400_000_000u64) == .Progress { matched: 0u64 }
+
+    // Too-slow play-through with a 2000 ms gap reports TooSlow.
+    assert m.push(p_cegc, 0u64, 2_000_000_000u64) == .Progress { matched: 1u64 }
+    assert m.push(p_cegc, 4u64, 2_600_000_000u64) == .Progress { matched: 2u64 }
+    assert m.push(p_cegc, 7u64, 4_600_000_000u64) == .Progress { matched: 0u64 } // gap > 1500 ms breaks fluent prefix
+    assert m.push(p_cegc, 0u64, 5_100_000_000u64) == .TooSlow { total_ms: 3100u64, max_gap_ms: 2000u64 }
+
+    // Restarting mid-phrase (C -> E -> C -> E -> G -> C) passes cleanly.
+    m.reset()
+    assert m.push(p_cegc, 0u64, 10_000_000_000u64) == .Progress { matched: 1u64 }
+    assert m.push(p_cegc, 4u64, 10_500_000_000u64) == .Progress { matched: 2u64 }
+    assert m.push(p_cegc, 0u64, 11_000_000_000u64) == .Progress { matched: 1u64 }
+    assert m.push(p_cegc, 4u64, 11_600_000_000u64) == .Progress { matched: 2u64 }
+    assert m.push(p_cegc, 7u64, 12_200_000_000u64) == .Progress { matched: 3u64 }
+    assert m.push(p_cegc, 0u64, 12_800_000_000u64) == .Passed { total_ms: 1800u64, max_gap_ms: 600u64 }
+
+    // Overlapping prefix on [C4, G4, C5, F5] (PCs: 0, 7, 0, 5) passes seamlessly.
+    let p_cgcf = NotePrompt { notes: [0u64, 4u64, 7u64, 10u64], len: 4u64, dir: .Melodic }
+    m.reset()
+    assert m.push(p_cgcf, 0u64, 20_000_000_000u64) == .Progress { matched: 1u64 }
+    assert m.push(p_cgcf, 7u64, 20_500_000_000u64) == .Progress { matched: 2u64 }
+    assert m.push(p_cgcf, 0u64, 21_000_000_000u64) == .Progress { matched: 3u64 }
+    assert m.push(p_cgcf, 7u64, 21_500_000_000u64) == .Progress { matched: 2u64 }
+    assert m.push(p_cgcf, 0u64, 22_000_000_000u64) == .Progress { matched: 3u64 }
+    assert m.push(p_cgcf, 5u64, 22_500_000_000u64) == .Passed { total_ms: 1500u64, max_gap_ms: 500u64 }
+
+    // is_stale triggers after > 1500 ms silence.
+    assert !m.is_stale(23_500_000_000u64)
+    assert m.is_stale(24_100_000_000u64)
+}
+
+test "inactivity pause activates after 2 minutes, renders pause banner, and resumes on mic note or input" {
+    let s = init_state(88u64, 1_000_000_000u64)
+    s.mic_mode = true
+    assert !s.paused
+    let scene = ui.Scene.open<Msg>(64, 660.0, 780.0)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+
+    // At +119 s, still active.
+    step_on(mut scene, mut s, .IdleTick, 120_000_000_000u64)
+    assert !s.paused
+
+    // At +120 s (IDLE_PAUSE_NS), transitions to paused and renders pause card cleanly.
+    step_on(mut scene, mut s, .IdleTick, 121_000_000_000u64)
+    assert s.paused
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+
+    // MicUpdate with no detected note stays paused.
+    step_on(mut scene, mut s, .MicUpdate { status: .Listening, level_pct: 5u8, hold_pct: 0u8, detected: .None }, 122_000_000_000u64)
+    assert s.paused
+
+    // MicUpdate with a detected note resumes practice and refreshes last_activity_ns.
+    let note = DetectedNote { pc: 4u64, octave: 3i32, cents: 0i32, hz_tenths: 1648u32 }
+    step_on(mut scene, mut s, .MicUpdate { status: .Listening, level_pct: 40u8, hold_pct: 25u8, detected: .Some(note) }, 123_000_000_000u64)
+    assert !s.paused
+    assert s.last_activity_ns == 123_000_000_000u64
+
+    // Pause again and verify Resume button message wakes it.
+    step_on(mut scene, mut s, .IdleTick, 243_000_000_000u64)
+    assert s.paused
+    step_on(mut scene, mut s, .Resume, 244_000_000_000u64)
+    assert !s.paused
+    assert s.last_activity_ns == 244_000_000_000u64
+}
+
+test "inhibit_commands and poke_commands provide cross-platform keep-awake backends" {
+    let linux_inh = inhibit_commands(0u8)
+    assert linux_inh.len() == 1u64
+    assert linux_inh[0u64].program == "systemd-inhibit"
+    let linux_poke = poke_commands(0u8)
+    assert linux_poke.len() == 2u64
+    assert linux_poke[0u64].program == "xset"
+    assert linux_poke[1u64].program == "xdg-screensaver"
+
+    let mac_inh = inhibit_commands(1u8)
+    assert mac_inh.len() == 1u64
+    assert mac_inh[0u64].program == "caffeinate"
+    assert poke_commands(1u8).len() == 0u64
+
+    let win_inh = inhibit_commands(2u8)
+    assert win_inh.len() == 1u64
+    assert win_inh[0u64].program == "powershell"
+    assert poke_commands(2u8).len() == 0u64
+}
+
+test "semitone_to_ghost_note, ghost_note_for_guess, and staff ghost note rendering" {
+    let expected_sharp: [bool; 22] = [
+        false, true, false, true, false, false, true, false, true, false, true, false,
+        false, true, false, true, false, false, true, false, true, false,
+    ]
+    for semi in 0..SEMITONE_COUNT {
+        let g = semitone_to_ghost_note(semi)
+        assert g.step < NOTE_COUNT
+        assert g.is_sharp == expected_sharp[semi]
+    }
+    assert semitone_to_ghost_note(0u64) == GhostNote { step: 0u64, is_sharp: false }
+    assert semitone_to_ghost_note(1u64) == GhostNote { step: 0u64, is_sharp: true }
+    assert semitone_to_ghost_note(6u64) == GhostNote { step: 3u64, is_sharp: true }
+    assert semitone_to_ghost_note(18u64) == GhostNote { step: 10u64, is_sharp: true }
+    assert semitone_to_ghost_note(21u64) == GhostNote { step: 12u64, is_sharp: false }
+
+    assert ghost_note_for_guess(4u64, 5u64) == GhostNote { step: 3u64, is_sharp: false }
+    assert ghost_note_for_guess(9u64, 6u64) == GhostNote { step: 10u64, is_sharp: true }
+
+    // Canvas budget check with 4-note melodic phrase + guides + Correct halo + sharp C#4 and A5 ghost notes.
+    let bounds = ui.Rect.new(0.0, 0.0, STAFF_W, STAFF_H)
+    let phrase = NotePrompt { notes: [0u64, 4u64, 9u64, 12u64], len: 4u64, dir: .Melodic }
+    let c_sharp = ui.canvas.Ctx.new(bounds, 0u64)
+    paint_staff(
+        phrase,
+        0u64,
+        StaffEffect { kind: .Correct, progress: 0.35 },
+        StaffOptions { show_guides: true, fluent_stage: false, ghost: .Some(GhostNote { step: 0u64, is_sharp: true }) },
+        mut c_sharp,
+    )
+    assert c_sharp.len() > 0u64
+    assert c_sharp.tri_len() <= ui.canvas.CTX_TRIS
+    assert c_sharp.dropped() == 0u64
+
+    let c_high = ui.canvas.Ctx.new(bounds, 0u64)
+    paint_staff(
+        phrase,
+        3u64,
+        StaffEffect { kind: .Wrong, progress: 0.25 },
+        StaffOptions { show_guides: true, fluent_stage: true, ghost: .Some(GhostNote { step: 12u64, is_sharp: false }) },
+        mut c_high,
+    )
+    assert c_high.len() > 0u64
+    assert c_high.tri_len() <= ui.canvas.CTX_TRIS
+    assert c_high.dropped() == 0u64
+
+    // State lifecycle: Reading wrong sets ghost, ClearFlash preserves it, Correct clears it.
+    let s = init_state(33u64, 1_000_000_000u64)
+    s.prompt = single_prompt(4u64) // G4
+    let scene = ui.Scene.open<Msg>(64, 660.0, 780.0)
+    let shell = ui.Window.headless(.Dark)
+    step_on(mut scene, mut s, .Guess { pc: 5u64, pressed_b: false }, 1_500_000_000u64)
+    assert s.ghost_note == .Some(GhostNote { step: 3u64, is_sharp: false })
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+
+    step_on(mut scene, mut s, .ClearFlash(s.effect_gen), 2_500_000_000u64)
+    assert s.ghost_note == .Some(GhostNote { step: 3u64, is_sharp: false })
+
+    step_on(mut scene, mut s, .Guess { pc: 7u64, pressed_b: false }, 3_000_000_000u64)
+    assert s.ghost_note is .None
+
+    // Fluent stage: non-matching note sets ghost, matching note clears it.
+    s.pending_advance = false
+    s.flash = .Idle
+    s.prompt = NotePrompt { notes: [0u64, 2u64, 4u64, 7u64], len: 4u64, dir: .Melodic }
+    s.fluent_stage = true
+    s.fluent.reset()
+    step_on(mut scene, mut s, .Guess { pc: 1u64, pressed_b: false }, 4_000_000_000u64)
+    assert s.ghost_note == .Some(GhostNote { step: 0u64, is_sharp: true })
+    step_on(mut scene, mut s, .Guess { pc: 0u64, pressed_b: false }, 4_400_000_000u64)
+    assert s.ghost_note is .None
+}
+
+test "mixed adaptive mode yields single notes, guided runs, and melodic phrases" {
+    let stats = empty_stats()
+    for step in 0..NOTE_COUNT {
+        let st = stats[step]
+        st.record_hit(900u64)
+        stats[step] = st
+    }
+    let rng = std.rand.seeded(4242u64)
+    let saw_single = false
+    let saw_run = false
+    let saw_melodic = false
+    let cur: u64 = 4u64
+    let prev: Option<u64> = .None
+    let prev_phrase: Option<[u64; 4]> = .None
+    for _ in 0..120u64 {
+        let p = pick_next_prompt_for_level(mut rng, stats, LEVEL_FREE, cur, prev, .None, false, prev_phrase)
+        match p.dir {
+            .Single => saw_single = true
+            .Ascending | .Descending => saw_run = true
+            .Melodic => {
+                saw_melodic = true
+                assert p.len == PHRASE_LEN
+                prev_phrase = .Some(p.notes)
+            }
+        }
+        prev = .Some(cur)
+        cur = p.notes[0u64]
+    }
+    assert saw_single
+    assert saw_run
+    assert saw_melodic
 }

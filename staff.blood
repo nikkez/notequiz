@@ -119,14 +119,92 @@ priv fn paint_landmark_guides(mut c: ui.canvas.Ctx) {
     c.line(ui.canvas.Pt.new(113.0, 149.0), ui.canvas.Pt.new(127.0, 149.0), c_tick)
 }
 
+/// Draws a miniature `#` sharp accidental centered at `(cx, cy)` for ghost notes.
+priv fn paint_ghost_sharp(mut c: ui.canvas.Ctx, cx: f32, cy: f32, ink: ui.Color) {
+    let st = ui.canvas.StrokeStyle { width: 1.5, ink, caps: ui.CAP_ROUND }
+    c.line(ui.canvas.Pt.new(cx - 2.6, cy - 8.0), ui.canvas.Pt.new(cx - 2.6, cy + 8.0), st)
+    c.line(ui.canvas.Pt.new(cx + 2.6, cy - 8.0), ui.canvas.Pt.new(cx + 2.6, cy + 8.0), st)
+    c.line(ui.canvas.Pt.new(cx - 5.2, cy - 1.6), ui.canvas.Pt.new(cx + 5.2, cy - 4.0), st)
+    c.line(ui.canvas.Pt.new(cx - 5.2, cy + 4.0), ui.canvas.Pt.new(cx + 5.2, cy + 1.6), st)
+}
+
+/// Draws a translucent gray dashed ghost note aligned at `nx` with the active note.
+priv fn paint_ghost_note(mut c: ui.canvas.Ctx, ghost: GhostNote, nx: f32, active_step: u64) {
+    let step = if ghost.step < NOTE_COUNT { ghost.step } else { 0u64 }
+    let ny = note_y(step)
+
+    if step == 0u64 || step == 12u64 {
+        let ledger = ui.canvas.StrokeStyle {
+            width: 1.5
+            ink: ui.Color.from_rgb(0x6b6860u32, 0.55)
+            dash_period: 5.0
+            dash_duty: 0.55
+            caps: ui.CAP_DASH | ui.CAP_ROUND
+        }
+        c.line(ui.canvas.Pt.new(nx - 18.0, ny), ui.canvas.Pt.new(nx + 18.0, ny), ledger)
+    }
+
+    if ghost.is_sharp {
+        paint_ghost_sharp(mut c, nx - 17.5, ny, ui.Color.from_rgb(0x6b6860u32, 0.68))
+    }
+
+    let fill_ink = ui.Color.from_rgb(0x78716cu32, 0.16)
+    let edge = ui.canvas.StrokeStyle {
+        width: 1.5
+        ink: ui.Color.from_rgb(0x6b6860u32, 0.68)
+        dash_period: 4.0
+        dash_duty: 0.55
+        caps: ui.CAP_DASH | ui.CAP_ROUND
+    }
+    let rx: f32 = if step == active_step { 12.2 } else { 10.2 }
+    let ry: f32 = if step == active_step { 9.0 } else { 7.2 }
+    let tilt: f32 = -0.35
+    let ct = std.f32.cos(tilt)
+    let st = std.f32.sin(tilt)
+    let center = ui.canvas.Pt.new(nx, ny)
+    let prev = ui.canvas.Pt.new(nx + rx * ct, ny + rx * st)
+    for i in 1..=ELLIPSE_SEGS {
+        let ang = (i.to_f32() / ELLIPSE_SEGS.to_f32()) * TAU_F32
+        let lx = rx * std.f32.cos(ang)
+        let ly = ry * std.f32.sin(ang)
+        let cur = ui.canvas.Pt.new(nx + lx * ct - ly * st, ny + lx * st + ly * ct)
+        c.tri_solid(center, prev, cur, fill_ink, 0u32)
+        c.line(prev, cur, edge)
+        prev = cur
+    }
+
+    let stem = ui.canvas.StrokeStyle {
+        width: 2.0
+        ink: ui.Color.from_rgb(0x6b6860u32, 0.58)
+        dash_period: 5.5
+        dash_duty: 0.55
+        caps: ui.CAP_DASH | ui.CAP_ROUND
+    }
+    if step < 6u64 {
+        c.line(ui.canvas.Pt.new(nx + 9.0, ny - 2.0), ui.canvas.Pt.new(nx + 9.0, ny - 52.0), stem)
+    } else {
+        c.line(ui.canvas.Pt.new(nx - 9.0, ny + 2.0), ui.canvas.Pt.new(nx - 9.0, ny + 52.0), stem)
+    }
+}
+
+/// Visual display options for [[paint_staff]].
+@derive(Copy)
+pub struct StaffOptions {
+    pub show_guides: bool = false
+    pub fluent_stage: bool = false
+    pub ghost: Option<GhostNote> = .None
+}
+
 /// Paints the 5-line staff, barlines, G-clef, optional landmark guides, connectors, and notes.
 pub fn paint_staff(
     prompt: NotePrompt,
     cursor: u64,
     fx: StaffEffect,
-    show_guides: bool,
+    opts: StaffOptions,
     mut c: ui.canvas.Ctx,
 ) {
+    let show_guides = opts.show_guides
+    let fluent_stage = opts.fluent_stage
     if show_guides {
         paint_landmark_guides(mut c)
     }
@@ -151,7 +229,7 @@ pub fn paint_staff(
 
     let count = if prompt.len == 0u64 { 1u64 } else if prompt.len > MAX_RUN_LEN { MAX_RUN_LEN } else { prompt.len }
 
-    // Dotted contour connectors between consecutive notes in a cluster/run.
+    // Dotted contour connectors between consecutive notes in a cluster/run/phrase.
     if count > 1u64 {
         let conn = ui.canvas.StrokeStyle {
             width: 1.5
@@ -166,6 +244,40 @@ pub fn paint_staff(
             let x1 = note_x_at(count, i + 1u64)
             let y1 = note_y(prompt.notes[i + 1u64])
             c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), conn)
+        }
+        if prompt.dir is .Melodic {
+            let min_top: f32 = STAFF_H
+            for i in 0..count {
+                let st = prompt.notes[i]
+                let ny = note_y(st)
+                let top = if st < 6u64 { ny - 54.0 } else { ny - 10.0 }
+                if top < min_top { min_top = top }
+            }
+            let end_y: f32 = if min_top - 4.0 < 16.0 { 16.0 } else { min_top - 4.0 }
+            let ctrl_y: f32 = if end_y - 14.0 < 6.0 { 6.0 } else { end_y - 14.0 }
+            let sx0 = note_x_at(count, 0u64) - 4.0
+            let sx3 = note_x_at(count, count - 1u64) + 4.0
+            let span = sx3 - sx0
+            let slur = if fluent_stage {
+                ui.canvas.StrokeStyle {
+                    width: 2.3
+                    ink: ui.Color.from_rgb(0x0d9488u32, 0.65)
+                    caps: ui.CAP_ROUND
+                }
+            } else {
+                ui.canvas.StrokeStyle {
+                    width: 2.0
+                    ink: ui.Color.from_rgb(0x4f46e5u32, 0.38)
+                    caps: ui.CAP_ROUND
+                }
+            }
+            c.cubic_bezier(
+                ui.canvas.Pt.new(sx0, end_y),
+                ui.canvas.Pt.new(sx0 + span * 0.30, ctrl_y),
+                ui.canvas.Pt.new(sx0 + span * 0.70, ctrl_y),
+                ui.canvas.Pt.new(sx3, end_y),
+                slur,
+            )
         }
     }
 
@@ -184,6 +296,11 @@ pub fn paint_staff(
         )
     }
 
+    if opts.ghost is .Some(g) {
+        let ghost_idx = if cursor < count { cursor } else { count - 1u64 }
+        paint_ghost_note(mut c, g, note_x_at(count, ghost_idx), prompt.notes[ghost_idx])
+    }
+
     for i in 0..count {
         let step = prompt.notes[i]
         let base_x = note_x_at(count, i)
@@ -192,9 +309,9 @@ pub fn paint_staff(
         let (ink, dx, scale): (ui.Color, f32, f32) = if is_active {
             (active_ink, active_dx, active_scale)
         } else if i < cursor {
-            (ui.Color.from_rgb(0x15803du32, 0.55), 0.0, 1.0)
+            (ui.Color.from_rgb(0x15803du32, if fluent_stage { 0.80 } else { 0.55 }), 0.0, 1.0)
         } else {
-            (ui.Color.from_rgb(0x1c1b18u32, 0.34), 0.0, 1.0)
+            (ui.Color.from_rgb(0x1c1b18u32, if fluent_stage { 0.68 } else { 0.34 }), 0.0, 1.0)
         }
         let nx = base_x + dx
 
@@ -241,7 +358,7 @@ pub fn paint_staff(
 
         // Ledger line for C4 (`step == 0`) or A5 (`step == 12`).
         if step == 0u64 || step == 12u64 {
-            let l_alpha: f32 = if is_active { 1.0 } else { 0.45 }
+            let l_alpha: f32 = if is_active { 1.0 } else if fluent_stage { 0.75 } else { 0.45 }
             let ledger = ui.canvas.StrokeStyle {
                 width: 1.6
                 ink: ui.Color.from_rgb(0x2a2926u32, l_alpha)

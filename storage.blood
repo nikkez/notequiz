@@ -29,6 +29,8 @@ pub struct SavedStats {
     pub show_guides: bool = false
     pub sound_enabled: bool = true
     pub piano_mode: bool = false
+    pub phrase_mode: bool = false
+    pub fluent_practice: bool = true
     pub active_level: u64 = 0u64
     pub unlocked_level: u64 = 0u64
     pub notes: Vec<SavedNote> = []
@@ -94,6 +96,8 @@ pub fn snapshot_stats(s: State) -> SavedStats {
         show_guides: s.show_guides
         sound_enabled: s.sound_enabled
         piano_mode: s.piano_mode
+        phrase_mode: s.phrase_mode
+        fluent_practice: s.fluent_practice
         active_level: s.active_level
         unlocked_level: s.unlocked_level
         notes
@@ -111,6 +115,8 @@ pub fn apply_saved_stats(mut s: State, saved: SavedStats) {
     s.show_guides = saved.show_guides
     s.sound_enabled = saved.sound_enabled
     s.piano_mode = saved.piano_mode
+    s.phrase_mode = saved.phrase_mode
+    s.fluent_practice = saved.fluent_practice
 
     let count = if saved.notes.len() < NOTE_COUNT { saved.notes.len() } else { NOTE_COUNT }
     let any_seen = false
@@ -142,7 +148,19 @@ pub fn apply_saved_stats(mut s: State, saved: SavedStats) {
     } else {
         LEVEL_COUNT - 1u64
     }
-    s.prompt = single_prompt(pick_adaptive_note_for_level(mut s.rng, s.stats, s.active_level, NOTE_COUNT, .None))
+    let start_step = pick_adaptive_note_for_level(mut s.rng, s.stats, s.active_level, NOTE_COUNT, .None)
+    s.prompt = if s.phrase_mode {
+        build_melodic_phrase_for_level(mut s.rng, start_step, s.active_level, .None)
+    } else {
+        single_prompt(start_step)
+    }
+    s.prev_phrase = if s.phrase_mode { .Some(s.prompt.notes) } else { .None }
+    s.fluent_stage = false
+    s.enter_fluent_on_advance = false
+    s.phrase_had_miss = false
+    s.phrase_hit_ns = [0u64; 4]
+    s.fluent.reset()
+    s.ghost_note = .None
     s.cursor = 0u64
 }
 

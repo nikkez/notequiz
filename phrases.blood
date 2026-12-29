@@ -1,0 +1,325 @@
+/// Curated 4-note melodic phrases (C major / A minor) for musical sight-reading practice.
+namespace note_quiz
+
+/// Number of notes in a melodic phrase prompt.
+pub const PHRASE_LEN: u64 = 4u64
+/// Total number of curated 4-note melodic phrases in the catalog.
+pub const PHRASE_COUNT: u64 = 79u64
+
+/// Returns `(notes, landmark_only)` for catalog entry `idx` (`0..PHRASE_COUNT`).
+/// None of the motifs repeat the same pitch class consecutively so guitar/mic input stays clean.
+priv fn phrase_entry(idx: u64) -> ([u64; 4], bool) {
+    match idx {
+        // Level 1 landmark phrases (strictly {C4, G4, C5, F5}).
+        0u64 => ([0u64, 4u64, 7u64, 4u64], true)
+        1u64 => ([4u64, 7u64, 4u64, 0u64], true)
+        2u64 => ([0u64, 4u64, 7u64, 10u64], true)
+        3u64 => ([10u64, 7u64, 4u64, 0u64], true)
+        4u64 => ([7u64, 4u64, 7u64, 10u64], true)
+        5u64 => ([10u64, 7u64, 4u64, 7u64], true)
+        6u64 => ([0u64, 4u64, 10u64, 7u64], true)
+        7u64 => ([4u64, 0u64, 4u64, 7u64], true)
+        8u64 => ([7u64, 10u64, 7u64, 4u64], true)
+        9u64 => ([4u64, 7u64, 10u64, 7u64], true)
+
+        // Level 2 C-major pentachord phrases (C4–G4).
+        10u64 => ([0u64, 2u64, 4u64, 2u64], false)
+        11u64 => ([4u64, 2u64, 0u64, 2u64], false)
+        12u64 => ([0u64, 2u64, 4u64, 0u64], false)
+        13u64 => ([4u64, 2u64, 1u64, 0u64], false)
+        14u64 => ([0u64, 1u64, 2u64, 4u64], false)
+        15u64 => ([2u64, 3u64, 4u64, 2u64], false)
+        16u64 => ([4u64, 3u64, 2u64, 0u64], false)
+        17u64 => ([0u64, 1u64, 2u64, 1u64], false)
+        18u64 => ([2u64, 1u64, 0u64, 1u64], false)
+        19u64 => ([1u64, 2u64, 3u64, 4u64], false)
+        20u64 => ([2u64, 4u64, 3u64, 2u64], false)
+        21u64 => ([3u64, 2u64, 1u64, 0u64], false)
+        22u64 => ([0u64, 3u64, 2u64, 0u64], false)
+        23u64 => ([1u64, 3u64, 2u64, 0u64], false)
+        24u64 => ([4u64, 3u64, 1u64, 0u64], false)
+        25u64 => ([2u64, 0u64, 1u64, 2u64], false)
+
+        // Level 3 mid-staff C-major / A-minor / F-major / G-major phrases (E4–F5).
+        26u64 => ([4u64, 7u64, 9u64, 7u64], false)
+        27u64 => ([9u64, 7u64, 4u64, 7u64], false)
+        28u64 => ([2u64, 4u64, 7u64, 9u64], false)
+        29u64 => ([9u64, 7u64, 4u64, 2u64], false)
+        30u64 => ([7u64, 6u64, 7u64, 9u64], false)
+        31u64 => ([4u64, 5u64, 6u64, 7u64], false)
+        32u64 => ([7u64, 8u64, 9u64, 7u64], false)
+        33u64 => ([9u64, 8u64, 7u64, 4u64], false)
+        34u64 => ([4u64, 7u64, 8u64, 9u64], false)
+        35u64 => ([10u64, 9u64, 8u64, 7u64], false)
+        36u64 => ([7u64, 9u64, 10u64, 9u64], false)
+        37u64 => ([9u64, 10u64, 9u64, 7u64], false)
+        38u64 => ([5u64, 7u64, 9u64, 7u64], false)
+        39u64 => ([5u64, 7u64, 9u64, 5u64], false)
+        40u64 => ([9u64, 7u64, 6u64, 5u64], false)
+        41u64 => ([2u64, 5u64, 7u64, 5u64], false)
+        42u64 => ([5u64, 6u64, 7u64, 5u64], false)
+        43u64 => ([7u64, 6u64, 5u64, 2u64], false)
+        44u64 => ([3u64, 5u64, 7u64, 5u64], false)
+        45u64 => ([3u64, 5u64, 7u64, 10u64], false)
+        46u64 => ([10u64, 7u64, 5u64, 3u64], false)
+        47u64 => ([4u64, 6u64, 8u64, 7u64], false)
+        48u64 => ([8u64, 6u64, 4u64, 7u64], false)
+        49u64 => ([2u64, 3u64, 4u64, 7u64], false)
+        50u64 => ([3u64, 4u64, 5u64, 7u64], false)
+        51u64 => ([8u64, 9u64, 10u64, 8u64], false)
+        52u64 => ([6u64, 7u64, 8u64, 7u64], false)
+        53u64 => ([4u64, 3u64, 2u64, 4u64], false)
+
+        // Full-range & upper-register phrases (C4–A5).
+        54u64 => ([0u64, 2u64, 4u64, 7u64], false)
+        55u64 => ([7u64, 4u64, 2u64, 0u64], false)
+        56u64 => ([0u64, 4u64, 5u64, 4u64], false)
+        57u64 => ([0u64, 1u64, 2u64, 7u64], false)
+        58u64 => ([1u64, 4u64, 3u64, 2u64], false)
+        59u64 => ([0u64, 5u64, 4u64, 2u64], false)
+        60u64 => ([7u64, 5u64, 4u64, 0u64], false)
+        61u64 => ([7u64, 9u64, 11u64, 9u64], false)
+        62u64 => ([7u64, 9u64, 11u64, 7u64], false)
+        63u64 => ([11u64, 9u64, 8u64, 7u64], false)
+        64u64 => ([11u64, 10u64, 9u64, 7u64], false)
+        65u64 => ([7u64, 8u64, 9u64, 11u64], false)
+        66u64 => ([9u64, 11u64, 12u64, 11u64], false)
+        67u64 => ([12u64, 11u64, 9u64, 7u64], false)
+        68u64 => ([5u64, 7u64, 9u64, 12u64], false)
+        69u64 => ([12u64, 9u64, 7u64, 5u64], false)
+        70u64 => ([7u64, 10u64, 12u64, 10u64], false)
+        71u64 => ([12u64, 10u64, 9u64, 7u64], false)
+        72u64 => ([9u64, 10u64, 11u64, 12u64], false)
+        73u64 => ([12u64, 11u64, 10u64, 9u64], false)
+        74u64 => ([8u64, 11u64, 10u64, 9u64], false)
+        75u64 => ([11u64, 12u64, 11u64, 9u64], false)
+        76u64 => ([4u64, 7u64, 9u64, 11u64], false)
+        77u64 => ([11u64, 9u64, 7u64, 4u64], false)
+        _ => ([0u64, 2u64, 5u64, 4u64], false)
+    }
+}
+
+/// Returns the 4 diatonic steps of catalog phrase `idx` (`0..PHRASE_COUNT`).
+pub fn phrase_at(idx: u64) -> [u64; 4] {
+    let (notes, _) = phrase_entry(idx)
+    notes
+}
+
+priv fn phrase_fits_level(notes: [u64; 4], landmark_only: bool, level: u64) -> bool {
+    if level > 0u64 && landmark_only {
+        return false
+    }
+    for i in 0..PHRASE_LEN {
+        if !level_contains_step(level, notes[i]) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn phrase_contains(notes: [u64; 4], target: u64) -> bool {
+    for i in 0..PHRASE_LEN {
+        if notes[i] == target {
+            return true
+        }
+    }
+    false
+}
+
+priv fn same_phrase(a: [u64; 4], b: [u64; 4]) -> bool {
+    a[0u64] == b[0u64] && a[1u64] == b[1u64] && a[2u64] == b[2u64] && a[3u64] == b[3u64]
+}
+
+/// Formats a phrase's notes with en-dashes (for example `"C4–E4–G4–C5"`).
+pub fn format_phrase_notes(notes: [u64; 4], len: u64) -> str {
+    let count = if len > PHRASE_LEN { PHRASE_LEN } else { len }
+    if count == 0u64 {
+        ""
+    } else if count == 1u64 {
+        note_short_label(notes[0u64])
+    } else if count == 2u64 {
+        "${note_short_label(notes[0u64])}–${note_short_label(notes[1u64])}"
+    } else if count == 3u64 {
+        "${note_short_label(notes[0u64])}–${note_short_label(notes[1u64])}–${note_short_label(notes[2u64])}"
+    } else {
+        "${note_short_label(notes[0u64])}–${note_short_label(notes[1u64])}–${note_short_label(notes[2u64])}–${note_short_label(notes[3u64])}"
+    }
+}
+
+/// Selects a 4-note melodic phrase strictly inside `level`, preferring phrases that contain
+/// `target` and differ from `prev_phrase`.
+pub fn build_melodic_phrase_for_level(
+    mut rng: std.rand.Rng,
+    target: u64,
+    level: u64,
+    prev_phrase: Option<[u64; 4]>,
+) -> NotePrompt {
+    let target_new: Vec<u64> = Vec.with_capacity<u64>(PHRASE_COUNT)
+    let target_any: Vec<u64> = Vec.with_capacity<u64>(PHRASE_COUNT)
+    let level_new: Vec<u64> = Vec.with_capacity<u64>(PHRASE_COUNT)
+    let level_any: Vec<u64> = Vec.with_capacity<u64>(PHRASE_COUNT)
+
+    for idx in 0..PHRASE_COUNT {
+        let (notes, lm_only) = phrase_entry(idx)
+        if !phrase_fits_level(notes, lm_only, level) { continue }
+        let is_repeat = match prev_phrase {
+            .Some(prev) => same_phrase(notes, prev)
+            .None => false
+        }
+        level_any.push(idx)
+        if !is_repeat {
+            level_new.push(idx)
+        }
+        if phrase_contains(notes, target) {
+            target_any.push(idx)
+            if !is_repeat {
+                target_new.push(idx)
+            }
+        }
+    }
+
+    let chosen_idx: u64 = if target_new.len() > 0u64 {
+        target_new[rng.below(target_new.len())]
+    } else if target_any.len() > 0u64 {
+        target_any[rng.below(target_any.len())]
+    } else if level_new.len() > 0u64 {
+        level_new[rng.below(level_new.len())]
+    } else if level_any.len() > 0u64 {
+        level_any[rng.below(level_any.len())]
+    } else {
+        0u64
+    }
+    NotePrompt { notes: phrase_at(chosen_idx), len: PHRASE_LEN, dir: .Melodic }
+}
+
+/// Maximum allowed pause (ms) between consecutive notes during a fluent play-through.
+pub const FLUENT_MAX_GAP_MS: u64 = 1500u64
+/// Maximum allowed total duration (ms) from note 1 to note 4 during a fluent play-through.
+pub const FLUENT_MAX_TOTAL_MS: u64 = 4500u64
+priv const FLUENT_NS_PER_MS: u64 = 1_000_000u64
+
+/// Unclamped elapsed milliseconds between monotonic timestamps (`0` if `end_ns <= start_ns`).
+pub fn raw_elapsed_ms(start_ns: u64, end_ns: u64) -> u64 {
+    if end_ns <= start_ns { return 0u64 }
+    (end_ns - start_ns) / FLUENT_NS_PER_MS
+}
+
+/// True when `hit_ns[0..len]` satisfies both per-note gap and total duration fluency limits.
+pub fn is_timing_fluent(hit_ns: [u64; 4], len: u64) -> bool {
+    if len < 2u64 || len > PHRASE_LEN { return false }
+    for i in 0..(len - 1u64) {
+        if raw_elapsed_ms(hit_ns[i], hit_ns[i + 1u64]) > FLUENT_MAX_GAP_MS {
+            return false
+        }
+    }
+    raw_elapsed_ms(hit_ns[0u64], hit_ns[len - 1u64]) <= FLUENT_MAX_TOTAL_MS
+}
+
+/// Result of feeding one note event into [[FluentMatcher]].
+@derive(Eq, Show, Copy)
+pub enum FluentOutcome {
+    Progress { matched: u64 }
+    TooSlow { total_ms: u64, max_gap_ms: u64 }
+    Passed { total_ms: u64, max_gap_ms: u64 }
+}
+
+/// Sliding-window recognizer that detects a smooth, error-free 4-note phrase play-through
+/// even after arbitrary warm-up notes, noodling, pauses, or restarts.
+@derive(Eq, Show)
+pub struct FluentMatcher {
+    pub hist_pc: [u64; 4]
+    pub hist_ns: [u64; 4]
+    pub hist_len: u64
+    pub matched: u64
+}
+
+/// Creates an empty fluent phrase matcher.
+pub fn FluentMatcher.new() -> FluentMatcher {
+    FluentMatcher {
+        hist_pc: [0u64; 4]
+        hist_ns: [0u64; 4]
+        hist_len: 0u64
+        matched: 0u64
+    }
+}
+
+/// Clears buffered history and matched prefix progress.
+pub fn FluentMatcher.reset(mut m: FluentMatcher) {
+    m.hist_pc = [0u64; 4]
+    m.hist_ns = [0u64; 4]
+    m.hist_len = 0u64
+    m.matched = 0u64
+}
+
+/// True when an in-progress prefix has exceeded [[FLUENT_MAX_GAP_MS]] since its last note.
+pub fn FluentMatcher.is_stale(m: FluentMatcher, now_ns: u64) -> bool {
+    m.matched > 0u64
+        && m.hist_len > 0u64
+        && raw_elapsed_ms(m.hist_ns[m.hist_len - 1u64], now_ns) > FLUENT_MAX_GAP_MS
+}
+
+priv fn longest_fluent_prefix(m: FluentMatcher, target: NotePrompt, max_k: u64) -> u64 {
+    let start_k = if m.hist_len < max_k { m.hist_len } else { max_k }
+    let k = start_k
+    while k > 0u64 {
+        let base = m.hist_len - k
+        let ok = for i in 0..k {
+            if m.hist_pc[base + i] != step_to_pc(target.notes[i]) {
+                break false
+            }
+            if i + 1u64 < k && raw_elapsed_ms(m.hist_ns[base + i], m.hist_ns[base + i + 1u64]) > FLUENT_MAX_GAP_MS {
+                break false
+            }
+        } else {
+            true
+        }
+        if ok { return k }
+        k -= 1u64
+    }
+    0u64
+}
+
+/// Records pitch class `pc` played at monotonic timestamp `now_ns` against `target`.
+pub fn FluentMatcher.push(mut m: FluentMatcher, target: NotePrompt, pc: u64, now_ns: u64) -> FluentOutcome {
+    if m.hist_len < PHRASE_LEN {
+        m.hist_pc[m.hist_len] = pc
+        m.hist_ns[m.hist_len] = now_ns
+        m.hist_len += 1u64
+    } else {
+        for i in 0..(PHRASE_LEN - 1u64) {
+            m.hist_pc[i] = m.hist_pc[i + 1u64]
+            m.hist_ns[i] = m.hist_ns[i + 1u64]
+        }
+        m.hist_pc[PHRASE_LEN - 1u64] = pc
+        m.hist_ns[PHRASE_LEN - 1u64] = now_ns
+    }
+
+    let len = if target.len > PHRASE_LEN { PHRASE_LEN } else { target.len }
+    if len >= 2u64 && m.hist_len >= len {
+        let base = m.hist_len - len
+        let all_match = for i in 0..len {
+            if m.hist_pc[base + i] != step_to_pc(target.notes[i]) {
+                break false
+            }
+        } else {
+            true
+        }
+        if all_match {
+            let total_ms = raw_elapsed_ms(m.hist_ns[base], m.hist_ns[m.hist_len - 1u64])
+            let max_gap_ms: u64 = 0u64
+            for i in 0..(len - 1u64) {
+                let g = raw_elapsed_ms(m.hist_ns[base + i], m.hist_ns[base + i + 1u64])
+                if g > max_gap_ms { max_gap_ms = g }
+            }
+            if max_gap_ms <= FLUENT_MAX_GAP_MS && total_ms <= FLUENT_MAX_TOTAL_MS {
+                m.matched = len
+                return .Passed { total_ms, max_gap_ms }
+            }
+            m.matched = longest_fluent_prefix(m, target, len - 1u64)
+            return .TooSlow { total_ms, max_gap_ms }
+        }
+    }
+    let cap = if len > 1u64 { len - 1u64 } else { 0u64 }
+    m.matched = longest_fluent_prefix(m, target, cap)
+    .Progress { matched: m.matched }
+}

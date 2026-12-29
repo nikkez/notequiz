@@ -89,6 +89,9 @@ pub fn render_wrong_note_wav(semi: u64) -> Vec<u8> fails { audio.Error } {
 priv const FANFARE_SAMPLES: u64 = 34_400u64
 priv const FANFARE_GAP: u64 = 4_190u64
 priv const FANFARE_FADE: u64 = 1_323u64
+priv const PHRASE_GAP_SAMPLES: u64 = 10_584u64
+priv const PHRASE_TAIL_SAMPLES: u64 = 18_522u64
+priv const PHRASE_FADE_SAMPLES: u64 = 2_205u64
 
 /// Synthesizes a bright ascending C-major arpeggio fanfare (`C5–E5–G5–C6`) for level-ups.
 pub fn render_fanfare_wav() -> Vec<u8> fails { audio.Error } {
@@ -118,6 +121,72 @@ pub fn render_fanfare_wav() -> Vec<u8> fails { audio.Error } {
         samples.push(sum * 0.55 * fade)
     }
     audio.encode_wav_mono_i16(samples.view_of(), SOUND_SAMPLE_RATE)?
+}
+
+/// Synthesizes a smooth mono PCM16 WAV replaying a completed 1–4 note melodic phrase.
+pub fn render_phrase_wav(notes: [u64; 4], len: u64) -> Vec<u8> fails { audio.Error } {
+    let count = if len == 0u64 { 1u64 } else if len > MAX_RUN_LEN { MAX_RUN_LEN } else { len }
+    let total_samples = (count - 1u64) * PHRASE_GAP_SAMPLES + PHRASE_TAIL_SAMPLES
+    let sr = SOUND_SAMPLE_RATE.to_f32()
+    let v0 = audio.FmVoice.new_with_rate(sr)
+    let v1 = audio.FmVoice.new_with_rate(sr)
+    let v2 = audio.FmVoice.new_with_rate(sr)
+    let v3 = audio.FmVoice.new_with_rate(sr)
+    let samples: Vec<f32> = Vec.with_capacity<f32>(total_samples)
+    let fade_start = if total_samples > PHRASE_FADE_SAMPLES { total_samples - PHRASE_FADE_SAMPLES } else { 0u64 }
+    for i in 0..total_samples {
+        if i == 0u64 {
+            v0.trigger(audio.FmAlgo.TwoTwo, note_freq_hz(notes[0u64]), 0.68, 0.0, 0.28, 0.35, 0.65)
+        }
+        if count > 1u64 && i == PHRASE_GAP_SAMPLES {
+            v1.trigger(audio.FmAlgo.TwoTwo, note_freq_hz(notes[1u64]), 0.70, 0.0, 0.28, 0.35, 0.65)
+        }
+        if count > 2u64 && i == PHRASE_GAP_SAMPLES * 2u64 {
+            v2.trigger(audio.FmAlgo.TwoTwo, note_freq_hz(notes[2u64]), 0.72, 0.0, 0.28, 0.35, 0.65)
+        }
+        if count > 3u64 && i == PHRASE_GAP_SAMPLES * 3u64 {
+            v3.trigger(audio.FmAlgo.TwoTwo, note_freq_hz(notes[3u64]), 0.76, 0.0, 0.28, 0.35, 0.65)
+        }
+        let sum: f32 = 0.0
+        if v0.is_active() { let (l, r) = v0.step(); sum += (l + r) * 0.5 }
+        if v1.is_active() { let (l, r) = v1.step(); sum += (l + r) * 0.5 }
+        if v2.is_active() { let (l, r) = v2.step(); sum += (l + r) * 0.5 }
+        if v3.is_active() { let (l, r) = v3.step(); sum += (l + r) * 0.5 }
+        let fade: f32 = if i >= fade_start {
+            (total_samples - i).to_f32() / PHRASE_FADE_SAMPLES.to_f32()
+        } else {
+            1.0
+        }
+        samples.push(sum * 0.58 * fade)
+    }
+    audio.encode_wav_mono_i16(samples.view_of(), SOUND_SAMPLE_RATE)?
+}
+
+/// Atomically writes a rendered melodic phrase WAV to `dir/phrase_play.wav`.
+pub fn write_phrase_wav(dir: str, notes: [u64; 4], len: u64) -> Option<str> needs { std.sys.Fs } {
+    let mk_ok = try {
+        std.sys.Fs.make_dir_all(dir)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !mk_ok { return .None }
+    let wav: Vec<u8> = try {
+        render_phrase_wav(notes, len)?
+    } catch {
+        audio.Error { .. } => return .None
+    }
+    let path = std.path.join(dir, "phrase_play.wav")
+    let tmp_path = "${path}.tmp"
+    let wrote = try {
+        std.sys.Fs.write(tmp_path, wav)?
+        std.sys.Fs.rename(tmp_path, path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !wrote { return .None }
+    .Some(move path)
 }
 
 /// Ensures the level-up fanfare WAV exists under `dir`, returning its path on success.
@@ -302,6 +371,7 @@ pub fn player_commands(target_os: u8, wav_path: str) -> Vec<std.sys.Command> {
 /// Non-blocking single-voice WAV player backed by cached tone files and `std.sys.IoChild`.
 /// Must be consumed by [[SoundPlayer.close]] (for example via `defer`).
 pub struct SoundPlayer {
+    priv cache_dir: Option<str>
     priv clean_paths: Vec<str>
     priv wrong_paths: Vec<str>
     priv fanfare_path: Option<str>
@@ -310,11 +380,15 @@ pub struct SoundPlayer {
 
 /// Materializes (or reuses) cached clean, wrong-note, and fanfare WAV files under `dir`.
 pub fn SoundPlayer.open(dir: Option<str>) -> SoundPlayer needs { std.sys.Fs } {
+    let cache_dir: Option<str> = match dir {
+        .Some(d) => .Some(d.clone())
+        .None => .None
+    }
     let (clean_paths, wrong_paths, fanfare_path): (Vec<str>, Vec<str>, Option<str>) = match dir {
         .Some(d) => (ensure_note_wavs(d), ensure_wrong_note_wavs(d), ensure_fanfare_wav(d))
         .None => ([], [], .None)
     }
-    SoundPlayer { clean_paths, wrong_paths, fanfare_path, active: .None }
+    SoundPlayer { cache_dir, clean_paths, wrong_paths, fanfare_path, active: .None }
 }
 
 /// Stops and reaps any currently playing note subprocess.
@@ -328,7 +402,7 @@ pub fn SoundPlayer.stop(mut p: SoundPlayer) needs { std.sys.Process } {
 
 /// Stops any active playback and releases the linear child handle.
 pub fn SoundPlayer.close(move p: SoundPlayer) needs { std.sys.Process } {
-    let SoundPlayer { clean_paths: _, wrong_paths: _, fanfare_path: _, active } = move p
+    let SoundPlayer { cache_dir: _, clean_paths: _, wrong_paths: _, fanfare_path: _, active } = move p
     match move active {
         .Some(child) => std.sys.IoChild.abort(move child)
         .None => {}
@@ -379,5 +453,15 @@ pub fn SoundPlayer.play_fanfare(mut p: SoundPlayer) needs { std.sys.Process } {
     if p.fanfare_path is .Some(path) {
         let copy = path.clone()
         p.play_path(copy)
+    }
+}
+
+/// Stops any previous playback, renders the completed melodic phrase to disk, and plays it.
+pub fn SoundPlayer.play_phrase(mut p: SoundPlayer, notes: [u64; 4], len: u64) needs { std.sys.Fs, std.sys.Process } {
+    p.stop()
+    if p.cache_dir is .Some(dir) {
+        if write_phrase_wav(dir, notes, len) is .Some(path) {
+            p.play_path(path)
+        }
     }
 }

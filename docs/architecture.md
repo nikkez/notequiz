@@ -35,7 +35,11 @@ Notes span 13 diatonic treble-clef steps (`C4` = `0` through `A5` = `12`). Recog
 - **Sequential unlock:** Levels 1–5 unlock in order when every note in the active pool satisfies `hits >= min_hits`, `ema_ms <= target_ms`, and `weight() <= max_weight`. Completing a level plays `fanfare.wav`.
 - **Adaptive selection:** Higher weight is assigned to unseen, missed, skipped, or slow notes, always staying inside the active level pool.
 - **Guided runs & rescue:** Pressing `R` builds a 3–4 note ascending/descending run containing the hardest note in the active level. Solving a single note after 2+ misses (or skipping it) queues a struggle rescue run containing that note.
+- **Melodic 4-note phrases (`phrases.blood`):** A curated catalog of 79 C-major / A-minor 4-note motifs (with no adjacent repeated pitch classes so guitar/mic input stays clean). Phrases appear both adaptively mixed into normal practice and exclusively in `Fraasit (L)` mode (`phrase_mode`). Completing all 4 notes displays a summary and replays the melody smoothly via `phrase_play.wav`.
+- **Smart fluent play-through (`Sujuva (V)`, `FluentMatcher` in `phrases.blood`):** When `fluent_practice` is enabled (default `true`), completing a melodic phrase with any miss or hesitation (`gap > 1500 ms` or `total > 4500 ms`) transitions to a teal-accented fluent stage after replaying the reference melody. A 4-slot sliding-window matcher detects a clean, smooth play-through (`gap <= 1500 ms`, `total <= 4500 ms`) even after warm-up noodling, pauses, or restarts — without altering accuracy stats or echo-muting the microphone between notes. A clean, fluent first reading pass is accepted immediately.
+- **Keep-awake & inactivity pause (`awake.blood`):** Holds an OS idle/sleep inhibitor (`systemd-inhibit`, `caffeinate`, or `SetThreadExecutionState`) and pokes `xset s reset` / `xdg-screensaver reset` every 25 s on Linux while practice is active. After 2 minutes (`IDLE_PAUSE_NS`) without user input or a detected microphone note, the app enters `paused` state (`Tauolla`), releases the inhibitor so the display may sleep, and resumes automatically on any note or input.
 - **Landmark guides (`K`):** Overlays anchor hints on the staff; guides also appear automatically after a miss on the current note.
+- **Wrong-note ghost (`staff.blood`):** Incorrect guesses (and non-matching notes in fluent stage) display a translucent gray dashed ghost note (with `#` accidental for sharps) aligned vertically with the active note until corrected or the prompt changes.
 
 ## Audio Synthesis & Playback (`sound.blood`)
 
@@ -44,6 +48,7 @@ Notes span 13 diatonic treble-clef steps (`C4` = `0` through `A5` = `12`). Recog
   - `note_0.wav` .. `note_12.wav` — clean feedback tones (played on correct answer; display itself is silent)
   - `wrong_c_0.wav` .. `wrong_c_21.wav` — wobbly sour tone at the nearest-octave wrong chromatic pitch
   - `fanfare.wav` — ascending C-major arpeggio (`C5–E5–G5–C6`) for level-ups
+  - `phrase_play.wav` — rendered on demand when a 4-note melodic phrase is completed (atomically replaced before playback)
 - Playback spawns a single non-blocking `std.sys.IoChild`:
 
 | OS | Player command candidates |
@@ -62,7 +67,7 @@ Pure-Blood YIN pitch tracking (`audio.YinDetector`) detects pitch class (`C–H`
   - `MIC_MIN_CLARITY = 0.85`, `MIC_MAX_CENTS = 35`
   - `MIC_STABLE_HOPS = 12` (12 × 20 ms = **240 ms** of sustained stable pitch before locking a guess; surfaced live via `hold_pct` and the **Lukitaan** bar)
   - `MIC_ONSET_RATIO = 1.65` (re-arms on fresh pluck while ringing)
-- **Echo avoidance:** Playing a clean/wrong tone calls `mute_until` for `750 ms` (`950 ms` for fanfare).
+- **Echo avoidance:** Playing a clean/wrong tone calls `mute_until` for `750 ms` (`950 ms` for fanfare, `1350 ms` for a completed melodic phrase replay).
 - **Raw mono `s16le` capture subprocess:**
 
 | OS | Capture command candidates |
@@ -74,11 +79,12 @@ Pure-Blood YIN pitch tracking (`audio.YinDetector`) detects pitch class (`C–H`
 ## Persistence & Environment Variables
 
 - **Stats file:** `$XDG_DATA_HOME/note_quiz/stats.json` (fallback `~/.local/share/note_quiz/stats.json` or `$LOCALAPPDATA`), written atomically via `.tmp` + `rename`, `schema_version: 1`.
-- **Persisted fields:** `correct`, `attempts`, `streak`, `best_streak`, `total_solved_ms`, `best_rt_ms`, `show_guides`, `sound_enabled`, `piano_mode`, `active_level`, `unlocked_level`, `notes[13]`.
-- **Not persisted:** `mic_mode` and transient mic status/readings.
+- **Persisted fields:** `correct`, `attempts`, `streak`, `best_streak`, `total_solved_ms`, `best_rt_ms`, `show_guides`, `sound_enabled`, `piano_mode`, `phrase_mode`, `fluent_practice`, `active_level`, `unlocked_level`, `notes[13]`.
+- **Not persisted:** `mic_mode`, transient mic status/readings, `paused`, and transient fluent play-through progress.
 - **Env vars:**
-  - `BLOOD_NOTE_QUIZ_MUTE=1` — disables sound playback and mic capture (used in headless renders/tests).
+  - `BLOOD_NOTE_QUIZ_MUTE=1` — disables sound playback, mic capture, and keep-awake (used in headless renders/tests).
   - `BLOOD_NOTE_QUIZ_NO_MIC=1` — disables mic subprocess spawning only.
+  - `BLOOD_NOTE_QUIZ_NO_AWAKE=1` — disables OS sleep/screensaver inhibition only.
 
 ## Potential Future Directions (Not Implemented)
 

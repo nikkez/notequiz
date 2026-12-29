@@ -25,6 +25,8 @@ blood test
 - **`C`–`H` / `B`** — vastaa suoraan sävelen kirjaimella (tai klikkaa painikkeita)
 - **`P`** — pianonäppäimistötila (`A S D F G H J` = valkoiset, `W E T Y U` = mustat)
 - **`I`** — mikrofonitila / kitaran sävelentunnistus (`pw-record` / `parec` / `arecord` / `ffmpeg`, mikä tahansa oktaavi)
+- **`L`** — fraasitila päälle / pois (pelkkiä melodisia 4 nuotin fraaseja)
+- **`V`** — sujuva läpisoitto päälle / pois (tunnistaa sujuvan läpisoiton takkuilevan ensisoiton jälkeen)
 - **`R`** — aloita nouseva tai laskeva nuottirypäs vaikeimmasta nuotista
 - **`K`** — näytä / piilota kiintopisteet
 - **`M`** — äänet päälle / pois
@@ -33,8 +35,11 @@ blood test
 
 ## Ominaisuudet
 
-- G-avaimen nuottiviivasto (`C4`–`A5`) vektoripiirroksena, apuviivat, kiintopisteoppaat ja animoitu visuaalinen palaute.
+- G-avaimen nuottiviivasto (`C4`–`A5`) vektoripiirroksena, apuviivat, kiintopisteoppaat ja animoitu visuaalinen palaute. Väärin soitettu nuotti näkyy harmaana katkoviivaisena haamunuottina (tarvittaessa `#`-merkillä) soitettavan nuotin kohdalla.
 - 5 peräkkäin avautuvaa taitotasoa (`Kiintopisteet` → `Sujuvuus`) + vapaa harjoitus, reaktionopeusseuranta ja adaptiivinen harjoittelu ryppäineen.
+- Melodiset 4 nuotin fraasit (C-duuri / a-molli): tulevat sekä adaptiivisesti harjoittelun seassa että omana `Fraasit (L)` -tilana; valmis fraasi piirretään kaarella ja soitetaan lopuksi yhtenä melodiapätkänä.
+- Älykäs sujuva läpisoitto (`Sujuva (V)`): jos fraasin ensisoitossa tuli virheitä tai epäröintiä, sovellus soittaa mallin ja jää odottamaan sujuvaa läpisoittoa (≤ 1,5 s / nuotti, ≤ 4,5 s yhteensä). Vapaat tapailut ja uudelleenaloitukset sallitaan ilman tilastorangaistusta; jo ensisoitolla sujuvasti soitettu fraasi hyväksytään heti.
+- Näytön hereilläpito ja automaattinen tauko: sovellus estää näytönsäästäjän/lepotilan harjoittelun aikana (`systemd-inhibit` + `xset s reset` / `xdg-screensaver` Linuxissa). Kahden minuutin hiljaisuuden jälkeen harjoitus menee tauolle (`Tauolla`) ja näyttö saa sammua; soitettu nuotti tai näppäimen painallus jatkaa automaattisesti.
 - Valinnainen pianonäppäimistötila (`P`), syntetisoidut WAV-palauteäänet (`M`) ja kitaralle sopiva mikrofonitunnistus (`I`) 240 ms lukitusajalla.
 
 ## Tallennus ja välimuisti

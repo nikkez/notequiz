@@ -65,6 +65,47 @@ pub fn nearest_semitone_for_pc(target_step: u64, pc: u64) -> u64 {
     if d_hi < d_lo { hi } else { lo }
 }
 
+/// A wrongly played note positioned on the treble staff (`step` in `0..NOTE_COUNT`) with optional sharp `#`.
+@derive(Eq, Show, Copy)
+pub struct GhostNote {
+    pub step: u64
+    pub is_sharp: bool
+}
+
+/// Maps a chromatic semitone offset (`0` = C4 .. `21` = A5) to its diatonic staff step and sharp flag.
+pub fn semitone_to_ghost_note(semi: u64) -> GhostNote {
+    match semi {
+        0u64 => GhostNote { step: 0u64, is_sharp: false }
+        1u64 => GhostNote { step: 0u64, is_sharp: true }
+        2u64 => GhostNote { step: 1u64, is_sharp: false }
+        3u64 => GhostNote { step: 1u64, is_sharp: true }
+        4u64 => GhostNote { step: 2u64, is_sharp: false }
+        5u64 => GhostNote { step: 3u64, is_sharp: false }
+        6u64 => GhostNote { step: 3u64, is_sharp: true }
+        7u64 => GhostNote { step: 4u64, is_sharp: false }
+        8u64 => GhostNote { step: 4u64, is_sharp: true }
+        9u64 => GhostNote { step: 5u64, is_sharp: false }
+        10u64 => GhostNote { step: 5u64, is_sharp: true }
+        11u64 => GhostNote { step: 6u64, is_sharp: false }
+        12u64 => GhostNote { step: 7u64, is_sharp: false }
+        13u64 => GhostNote { step: 7u64, is_sharp: true }
+        14u64 => GhostNote { step: 8u64, is_sharp: false }
+        15u64 => GhostNote { step: 8u64, is_sharp: true }
+        16u64 => GhostNote { step: 9u64, is_sharp: false }
+        17u64 => GhostNote { step: 10u64, is_sharp: false }
+        18u64 => GhostNote { step: 10u64, is_sharp: true }
+        19u64 => GhostNote { step: 11u64, is_sharp: false }
+        20u64 => GhostNote { step: 11u64, is_sharp: true }
+        21u64 => GhostNote { step: 12u64, is_sharp: false }
+        _ => GhostNote { step: 0u64, is_sharp: false }
+    }
+}
+
+/// Maps a guessed chromatic pitch class (`0..12`) to the nearest ghost note around `target_step`.
+pub fn ghost_note_for_guess(target_step: u64, pc: u64) -> GhostNote {
+    semitone_to_ghost_note(nearest_semitone_for_pc(target_step, pc))
+}
+
 /// Short display label for a chromatic pitch class (`pressed_b` renders 11 as `"B"` instead of `"H"`).
 pub fn pc_label(pc: u64, pressed_b: bool) -> str {
     match pc {

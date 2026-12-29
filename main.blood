@@ -7,11 +7,15 @@ pub enum Msg {
     Advance(u64)
     ClearFlash(u64)
     StartRun
+    TogglePhraseMode
+    ToggleFluent
     ToggleGuides
     TogglePiano
     ToggleMic
     ToggleSound
     MicTick
+    IdleTick
+    Resume
     MicUpdate { status: MicStatus, level_pct: u8, hold_pct: u8, detected: Option<DetectedNote> }
     SelectLevel(u64)
     Skip
@@ -22,10 +26,13 @@ pub enum Msg {
 @derive(Eq, Show)
 pub enum Flash {
     Idle
-    Correct { pc: u64, chosen: str, solved: str, rt_ms: u64, is_best: bool }
+    Correct { pc: u64, chosen: str, solved: str, rt_ms: u64, is_best: bool, phrase_summary: str, next_fluent: bool, first_fluent: bool }
     LevelUp { cleared_level: u64, next_level: u64, all_done: bool }
     Wrong { pc: u64, chosen: str, hint: str }
     Skipped { solved: str }
+    FluentNote { chosen: str, matched: u64 }
+    FluentTooSlow { total_ms: u64, max_gap_ms: u64 }
+    FluentDone { phrase_summary: str, total_ms: u64 }
 }
 
 pub struct State {
@@ -37,6 +44,17 @@ pub struct State {
     pub note_shown_ns: u64
     pub misses_this_note: u64
     pub rescue_target: Option<u64>
+    pub phrase_mode: bool
+    pub fluent_practice: bool
+    pub fluent_stage: bool
+    pub enter_fluent_on_advance: bool
+    pub phrase_had_miss: bool
+    pub phrase_hit_ns: [u64; 4]
+    pub fluent: FluentMatcher
+    pub prev_phrase: Option<[u64; 4]>
+    pub ghost_note: Option<GhostNote>
+    pub last_activity_ns: u64
+    pub paused: bool
     pub show_guides: bool
     pub piano_mode: bool
     pub mic_mode: bool
@@ -79,6 +97,17 @@ pub fn init_state(seed: u64, now_ns: u64) -> State {
         note_shown_ns: now_ns
         misses_this_note: 0u64
         rescue_target: .None
+        phrase_mode: false
+        fluent_practice: true
+        fluent_stage: false
+        enter_fluent_on_advance: false
+        phrase_had_miss: false
+        phrase_hit_ns: [0u64; 4]
+        fluent: FluentMatcher.new()
+        prev_phrase: .None
+        ghost_note: .None
+        last_activity_ns: now_ns
+        paused: false
         show_guides: false
         piano_mode: false
         mic_mode: false
@@ -120,17 +149,24 @@ priv fn bind_action_key(mut v: ui.View<Msg>, lo: u32, hi: u32, move msg: Msg) {
     v.key(ui.KeyIn.Char { ch: lo }, ui.Mods { shift: true }, move msg)
 }
 
-/// Builds a relational interval hint inside a stepwise run, or a landmark anchor hint.
+/// Builds a relational interval hint inside a run or melodic phrase, or a landmark anchor hint.
 priv fn build_wrong_hint(s: State) -> str {
     if s.prompt.len > 1u64 && s.cursor > 0u64 {
         let prev_note = s.prompt.notes[s.cursor - 1u64]
         let cur_note = s.active_step()
-        let diff = if cur_note >= prev_note { cur_note - prev_note } else { prev_note - cur_note }
-        if diff == 1u64 {
-            match s.prompt.dir {
-                .Ascending => return "1 askel ylös edellisestä (${note_short_label(prev_note)})"
-                .Descending => return "1 askel alas edellisestä (${note_short_label(prev_note)})"
-                .Single => {}
+        if cur_note > prev_note {
+            let diff = cur_note - prev_note
+            if diff == 1u64 {
+                return "1 askel ylös edellisestä (${note_short_label(prev_note)})"
+            } else if diff == 2u64 {
+                return "2 askelta ylös (terssi) edellisestä (${note_short_label(prev_note)})"
+            }
+        } else if prev_note > cur_note {
+            let diff = prev_note - cur_note
+            if diff == 1u64 {
+                return "1 askel alas edellisestä (${note_short_label(prev_note)})"
+            } else if diff == 2u64 {
+                return "2 askelta alas (terssi) edellisestä (${note_short_label(prev_note)})"
             }
         }
     }
@@ -562,7 +598,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         ui.clamp01(spring_val - (s.effect_count - 1u64).to_f32())
     }
     let fx_kind: StaffEffectKind = match s.flash {
-        .Correct { .. } | .LevelUp { .. } => .Correct
+        .Correct { .. } | .LevelUp { .. } | .FluentDone { .. } => .Correct
         .Wrong { .. } => .Wrong
         _ => .None
     }
@@ -572,9 +608,14 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     let title_st = v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD) })
     let muted_st = v.style(ui.Style { color: .Some(t.muted) })
     let (card_border, card_border_w): (ui.Color, f32) = match s.flash {
-        .Correct { .. } | .LevelUp { .. } => (ui.Color.from_rgb(0x22c55eu32, 1.0), 2.0)
+        .Correct { .. } | .LevelUp { .. } | .FluentDone { .. } => (ui.Color.from_rgb(0x22c55eu32, 1.0), 2.0)
+        .FluentTooSlow { .. } => (ui.Color.from_rgb(0xf59e0bu32, 1.0), 2.0)
         .Wrong { .. } => (ui.Color.from_rgb(0xef4444u32, 1.0), 2.0)
-        _ => (t.border, 1.0)
+        _ => if s.fluent_stage {
+            (ui.Color.from_rgb(0x0d9488u32, 1.0), 2.0)
+        } else {
+            (t.border, 1.0)
+        }
     }
     let card_st = v.style(ui.Style {
         radius: 12.0
@@ -608,6 +649,16 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         "Oikein ${s.correct}/${s.attempts}  ·  Putki ${s.streak}"
     }
     let labels: [str; 7] = ["C", "D", "E", "F", "G", "A", "H"]
+    let phrase_btn = ui.kit.ButtonStyle {
+        kind: if s.phrase_mode { .Primary } else { .Secondary }
+        size: .Sm
+        radius: 6.0
+    }
+    let fluent_btn = ui.kit.ButtonStyle {
+        kind: if s.fluent_practice { .Primary } else { .Secondary }
+        size: .Sm
+        radius: 6.0
+    }
     let run_btn = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
     let guides_btn = ui.kit.ButtonStyle {
         kind: if s.show_guides { .Primary } else { .Secondary }
@@ -662,6 +713,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         v.key(ui.KeyIn.Char { ch: '4' }, ui.Mods {}, .SelectLevel(3u64))
         v.key(ui.KeyIn.Char { ch: '5' }, ui.Mods {}, .SelectLevel(4u64))
         v.key(ui.KeyIn.Char { ch: '0' }, ui.Mods {}, .SelectLevel(LEVEL_FREE))
+        bind_action_key(mut v, 'l', 'L', .TogglePhraseMode)
+        bind_action_key(mut v, 'v', 'V', .ToggleFluent)
         bind_action_key(mut v, 'r', 'R', .StartRun)
         bind_action_key(mut v, 'k', 'K', .ToggleGuides)
         bind_action_key(mut v, 'p', 'P', .TogglePiano)
@@ -673,6 +726,12 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         v.row("header", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
             v.text("title", "Nuottivisa", title_st)
             ui.kit.badge(mut v, "clef_badge", "G-avain", .Accent, .Dark)
+            if s.paused {
+                ui.kit.badge(mut v, "pause_badge", "Tauolla", .Warn, .Dark)
+            }
+            if s.phrase_mode {
+                ui.kit.badge(mut v, "phrase_mode_badge", "Fraasit", .Accent, .Dark)
+            }
             if s.piano_mode {
                 ui.kit.badge(mut v, "piano_badge", "Piano", .Neutral, .Dark)
             }
@@ -684,10 +743,16 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 ui.kit.badge(mut v, "master_badge", "Mestari ★", .Ok, .Dark)
             }
             if s.prompt.len > 1u64 {
-                match s.prompt.dir {
-                    .Ascending => ui.kit.badge(mut v, "run_badge", "Nouseva ↗ ${s.cursor + 1}/${s.prompt.len}", .Link, .Dark)
-                    .Descending => ui.kit.badge(mut v, "run_badge", "Laskeva ↘ ${s.cursor + 1}/${s.prompt.len}", .Warn, .Dark)
-                    .Single => {}
+                if s.fluent_stage {
+                    let f_tone = if s.fluent.matched > 0u64 { ui.kit.BadgeTone.Ok } else { ui.kit.BadgeTone.Accent }
+                    ui.kit.badge(mut v, "run_badge", "Sujuva ♪ ${s.fluent.matched}/${s.prompt.len}", f_tone, .Dark)
+                } else {
+                    match s.prompt.dir {
+                        .Ascending => ui.kit.badge(mut v, "run_badge", "Nouseva ↗ ${s.cursor + 1}/${s.prompt.len}", .Link, .Dark)
+                        .Descending => ui.kit.badge(mut v, "run_badge", "Laskeva ↘ ${s.cursor + 1}/${s.prompt.len}", .Warn, .Dark)
+                        .Melodic => ui.kit.badge(mut v, "run_badge", "Melodia ♪ ${s.cursor + 1}/${s.prompt.len}", .Link, .Dark)
+                        .Single => {}
+                    }
                 }
             }
             v.space()
@@ -727,20 +792,42 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         }
 
         v.col("staff_card", ui.Box { align: .Center, style: card_st }) { mut v =>
+            let staff_cursor = if s.fluent_stage { s.fluent.matched } else { s.cursor }
             v.canvas_static("staff", ui.Size { w: STAFF_W, h: STAFF_H }) { mut c =>
                 paint_staff(
                     s.prompt,
-                    s.cursor,
+                    staff_cursor,
                     StaffEffect { kind: fx_kind, progress: fx_progress },
-                    guides_on,
+                    StaffOptions { show_guides: guides_on, fluent_stage: s.fluent_stage, ghost: s.ghost_note },
                     mut c,
                 )
             }
         }
 
+        if s.paused {
+            let pause_st = v.style(ui.Style {
+                radius: 10.0
+                bg: .Some(ui.Color.from_rgb(0x451a03u32, 0.45))
+                border_w: 1.0
+                border: .Some(ui.Color.from_rgb(0xf59e0bu32, 0.55))
+                pad: ui.Insets.xy(12.0, 8.0)
+            })
+            let pause_txt_st = v.style(ui.Style {
+                font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+                color: .Some(ui.Color.from_rgb(0xfde68au32, 1.0))
+            })
+            let resume_btn = ui.kit.ButtonStyle { kind: .Primary, size: .Sm, radius: 6.0 }
+            v.row("pause_card", ui.Box { align: .Center, gap: 8.0, style: pause_st }) { mut v =>
+                ui.kit.badge(mut v, "pause_b", "Tauolla", .Warn, .Dark)
+                v.text("pause_t", "Harjoitus tauolla (2 min ilman säveliä) — näyttö saa sammua.", pause_txt_st)
+                v.space()
+                ui.kit.button(mut v, "resume_btn", "Jatka", resume_btn, .Dark, .Resume)
+            }
+        }
+
         v.row("feedback_row", ui.Box { h: .Fixed(36.0), align: .Center, gap: 10.0 }) { mut v =>
             match s.flash {
-                .Correct { chosen, solved, rt_ms, is_best, .. } => {
+                .Correct { chosen, solved, rt_ms, is_best, phrase_summary, next_fluent, first_fluent, .. } => {
                     let badge_st = v.style(ui.Style {
                         bg: .Some(ui.Color.from_rgb(0x16a34au32, 1.0))
                         radius: 6.0
@@ -753,14 +840,95 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                         color: .Some(ui.Color.from_rgb(0xffffffu32, 1.0))
                     })
                     let msg_st = v.style(ui.Style {
-                        font: ui.Font.sized(14.0, ui.FACE_MEDIUM)
+                        font: ui.Font.sized(13.5, ui.FACE_MEDIUM)
                         color: .Some(ui.Color.from_rgb(0x4ade80u32, 1.0))
                     })
                     let best_tag = if is_best { "  ·  Ennätys!" } else { "" }
+                    let msg_txt: str = if !phrase_summary.is_empty() {
+                        if next_fluent {
+                            "Fraasi luettu! ♪  ${phrase_summary} — soita seuraavaksi sujuvasti!"
+                        } else if first_fluent {
+                            "Sujuva ensisoitto! ♪  ${phrase_summary}  ·  ${format_rt(rt_ms)}${best_tag}"
+                        } else {
+                            "Fraasi valmis! ♪  ${phrase_summary}  ·  ${format_rt(rt_ms)}${best_tag}"
+                        }
+                    } else {
+                        "Oikein! ${solved}  ·  ${format_rt(rt_ms)}${best_tag}"
+                    }
                     v.row("pill", ui.Box { w: .Hug, h: .Hug, align: .Center, style: badge_st }) { mut v =>
                         v.text("ch", chosen, badge_txt)
                     }
-                    v.text("msg", "Oikein! ${solved}  ·  ${format_rt(rt_ms)}${best_tag}", msg_st)
+                    v.text("msg", msg_txt, msg_st)
+                }
+                .FluentNote { chosen, matched } => {
+                    let pill_bg = if matched > 0u64 {
+                        ui.Color.from_rgb(0x0d9488u32, 1.0)
+                    } else {
+                        t.surface
+                    }
+                    let pill_fg = if matched > 0u64 {
+                        ui.Color.from_rgb(0xffffffu32, 1.0)
+                    } else {
+                        t.muted
+                    }
+                    let badge_st = v.style(ui.Style {
+                        bg: .Some(pill_bg)
+                        border: .Some(if matched > 0u64 { pill_bg } else { t.border })
+                        border_w: 1.0
+                        radius: 6.0
+                        pad: ui.Insets.xy(10.0, 3.0)
+                    })
+                    let badge_txt = v.style(ui.Style {
+                        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+                        color: .Some(pill_fg)
+                    })
+                    let msg_color = if matched > 0u64 {
+                        ui.Color.from_rgb(0x2dd4bfu32, 1.0)
+                    } else {
+                        t.muted
+                    }
+                    let msg_st = v.style(ui.Style {
+                        font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+                        color: .Some(msg_color)
+                    })
+                    let msg_txt: str = if matched > 0u64 {
+                        "Sujuva soitto: ${matched}/${s.prompt.len} — jatka loppuun!"
+                    } else {
+                        "Tapaile vapaasti — aloita 1. nuotista kun olet valmis (≤ 1.5 s / nuotti)."
+                    }
+                    v.row("pill", ui.Box { w: .Hug, h: .Hug, align: .Center, style: badge_st }) { mut v =>
+                        v.text("ch", chosen, badge_txt)
+                    }
+                    v.text("msg", msg_txt, msg_st)
+                }
+                .FluentTooSlow { total_ms, max_gap_ms } => {
+                    ui.kit.badge(mut v, "slow_pill", "Lähellä", .Warn, .Dark)
+                    let msg_st = v.style(ui.Style {
+                        font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+                        color: .Some(ui.Color.from_rgb(0xfbbf24u32, 1.0))
+                    })
+                    v.text("msg", "Oikeat nuotit (${format_rt(total_ms)}), tauko ${format_rt(max_gap_ms)} — kokeile yhtenäisemmin!", msg_st)
+                }
+                .FluentDone { phrase_summary, total_ms } => {
+                    let badge_st = v.style(ui.Style {
+                        bg: .Some(ui.Color.from_rgb(0x16a34au32, 1.0))
+                        radius: 6.0
+                        pad: ui.Insets.xy(10.0, 3.0)
+                        scale: 1.08
+                        transition: .Curve(motion.POP.enter)
+                    })
+                    let badge_txt = v.style(ui.Style {
+                        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+                        color: .Some(ui.Color.from_rgb(0xffffffu32, 1.0))
+                    })
+                    let msg_st = v.style(ui.Style {
+                        font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD)
+                        color: .Some(ui.Color.from_rgb(0x4ade80u32, 1.0))
+                    })
+                    v.row("pill", ui.Box { w: .Hug, h: .Hug, align: .Center, style: badge_st }) { mut v =>
+                        v.text("ch", "Sujuva! ★", badge_txt)
+                    }
+                    v.text("msg", "Hieno sujuva läpisoitto! ♪  ${phrase_summary}  ·  ${format_rt(total_ms)}", msg_st)
                 }
                 .LevelUp { cleared_level, next_level, all_done } => {
                     let badge_lbl: str = if all_done { "Mestari ★" } else { "Taso ${cleared_level + 1} ✓" }
@@ -816,16 +984,31 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                         font: ui.Font.sized(13.5, ui.FACE_REGULAR)
                         color: .Some(t.muted)
                     })
-                    v.text("msg", "Nuotti oli ${solved}. Harjoitellaan se ryppäänä!", msg_st)
+                    let skip_txt: str = if s.prompt.dir is .Melodic {
+                        "Nuotti oli ${solved}. Seuraava 4 nuotin melodia!"
+                    } else {
+                        "Nuotti oli ${solved}. Harjoitellaan se ryppäänä!"
+                    }
+                    v.text("msg", skip_txt, msg_st)
                 }
                 .Idle => {
-                    let prompt_txt: str = if s.prompt.len > 1u64 && s.cursor > 0u64 {
-                        let prev_note = s.prompt.notes[s.cursor - 1u64]
-                        let dir_word = match s.prompt.dir {
-                            .Ascending => "ylös"
-                            _ => "alas"
+                    let prompt_txt: str = if s.fluent_stage {
+                        if s.fluent.matched > 0u64 {
+                            "Hyvä! ${s.fluent.matched}/${s.prompt.len} sujuvasti — jatka loppuun!"
+                        } else {
+                            "Soita fraasi sujuvasti läpi (≤ 1.5 s / nuotti) — voit tapailla vapaasti!  ·  Space = seuraava"
                         }
-                        "Seuraava askel ${dir_word} nuotista ${note_short_label(prev_note)}."
+                    } else if s.prompt.len > 1u64 && s.cursor > 0u64 {
+                        let prev_note = s.prompt.notes[s.cursor - 1u64]
+                        if s.prompt.dir is .Melodic {
+                            "Melodia ${s.cursor + 1}/${s.prompt.len}  ·  Edellinen: ${note_short_label(prev_note)}"
+                        } else {
+                            let dir_word = match s.prompt.dir {
+                                .Ascending => "ylös"
+                                _ => "alas"
+                            }
+                            "Seuraava askel ${dir_word} nuotista ${note_short_label(prev_note)}."
+                        }
                     } else if s.mic_mode {
                         if s.mic_status == .Unavailable {
                             "Mikrofonia ei voitu avata — tarkista pw-record / arecord / ffmpeg."
@@ -836,9 +1019,9 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                         }
                     } else if s.last_summary.is_empty() {
                         if s.piano_mode {
-                            "Piano: A–J = valkoiset (C–H), W/E/T/Y/U = mustat (C#–A#)  ·  P = kirjaimet"
+                            "Piano: A–J = valkoiset (C–H), W/E/T/Y/U = mustat  ·  L = fraasit"
                         } else {
-                            "Paina kirjainta (C–H / B)  ·  P = piano  ·  M = ääni  ·  R = rypäs  ·  K = kiintopisteet"
+                            "C–H / B = vastaa  ·  L = fraasit  ·  R = rypäs  ·  P = piano  ·  M = ääni"
                         }
                     } else {
                         "${s.last_summary}  ·  Paina seuraavan nuotin kirjainta"
@@ -900,20 +1083,80 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             }
         }
 
-        v.row("footer", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-            ui.kit.button(mut v, "run_btn", "Rypäs (R)", run_btn, .Dark, .StartRun)
-            ui.kit.button(mut v, "guides_btn", "Kiintopisteet (K)", guides_btn, .Dark, .ToggleGuides)
-            ui.kit.button(mut v, "piano_btn", "Piano (P)", piano_btn, .Dark, .TogglePiano)
-            ui.kit.button(mut v, "mic_btn", "Mikrofoni (I)", mic_btn, .Dark, .ToggleMic)
-            ui.kit.button(mut v, "sound_btn", "Ääni (M)", sound_btn, .Dark, .ToggleSound)
-            v.space()
-            ui.kit.button(mut v, "reset", "Nollaa", reset_btn, .Dark, .ResetStats)
-            ui.kit.button(mut v, "skip", "Ohita", skip_btn, .Dark, .Skip)
+        v.col("footer", ui.Box { gap: 6.0 }) { mut v =>
+            v.row("footer_practice", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                ui.kit.button(mut v, "phrase_btn", "Fraasit (L)", phrase_btn, .Dark, .TogglePhraseMode)
+                ui.kit.button(mut v, "fluent_btn", "Sujuva (V)", fluent_btn, .Dark, .ToggleFluent)
+                ui.kit.button(mut v, "run_btn", "Rypäs (R)", run_btn, .Dark, .StartRun)
+                ui.kit.button(mut v, "guides_btn", "Kiintopisteet (K)", guides_btn, .Dark, .ToggleGuides)
+                v.space()
+                ui.kit.button(mut v, "skip", "Ohita", skip_btn, .Dark, .Skip)
+            }
+            v.row("footer_io", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                ui.kit.button(mut v, "piano_btn", "Piano (P)", piano_btn, .Dark, .TogglePiano)
+                ui.kit.button(mut v, "mic_btn", "Mikrofoni (I)", mic_btn, .Dark, .ToggleMic)
+                ui.kit.button(mut v, "sound_btn", "Ääni (M)", sound_btn, .Dark, .ToggleSound)
+                v.space()
+                ui.kit.button(mut v, "reset", "Nollaa", reset_btn, .Dark, .ResetStats)
+            }
         }
     }
 }
 
+priv fn reset_phrase_tracking(mut s: State) {
+    s.fluent_stage = false
+    s.enter_fluent_on_advance = false
+    s.phrase_had_miss = false
+    s.phrase_hit_ns = [0u64; 4]
+    s.fluent.reset()
+    s.ghost_note = .None
+}
+
+priv fn mark_activity(mut s: State, now_ns: u64) {
+    s.last_activity_ns = now_ns
+    if s.paused {
+        s.paused = false
+        s.note_shown_ns = now_ns
+    }
+}
+
 priv fn advance_to_next(mut s: State, now_ns: u64) {
+    if s.enter_fluent_on_advance {
+        s.enter_fluent_on_advance = false
+        s.fluent_stage = true
+        s.fluent.reset()
+        s.ghost_note = .None
+        s.cursor = 0u64
+        s.misses_this_note = 0u64
+        s.pending_advance = false
+        s.note_shown_ns = now_ns
+        s.flash = .Idle
+        return
+    }
+    if s.fluent_stage {
+        let last_idx = if s.prompt.len > 0u64 { s.prompt.len - 1u64 } else { 0u64 }
+        let cur_step = s.prompt.notes[last_idx]
+        s.last_summary = "Sujuva fraasi: ${format_phrase_notes(s.prompt.notes, s.prompt.len)} ✓"
+        s.prev_phrase = .Some(s.prompt.notes)
+        reset_phrase_tracking(mut s)
+        s.pending_advance = false
+        s.misses_this_note = 0u64
+        s.prompt = pick_next_prompt_for_level(
+            mut s.rng,
+            s.stats,
+            s.active_level,
+            cur_step,
+            s.prev_step,
+            .None,
+            s.phrase_mode,
+            s.prev_phrase,
+        )
+        s.cursor = 0u64
+        s.prev_step = .Some(cur_step)
+        s.note_shown_ns = now_ns
+        s.flash = .Idle
+        return
+    }
     let cur_step = s.active_step()
     match s.flash {
         .LevelUp { next_level, all_done, .. } => {
@@ -925,10 +1168,17 @@ priv fn advance_to_next(mut s: State, now_ns: u64) {
             } else {
                 "Taso ${next_level + 1}: ${level_name(next_level)}"
             }
+            reset_phrase_tracking(mut s)
             s.pending_advance = false
             s.misses_this_note = 0u64
             s.rescue_target = .None
-            s.prompt = single_prompt(pick_adaptive_note_for_level(mut s.rng, s.stats, s.active_level, cur_step, s.prev_step))
+            let next_step = pick_adaptive_note_for_level(mut s.rng, s.stats, s.active_level, cur_step, s.prev_step)
+            s.prompt = if s.phrase_mode {
+                build_melodic_phrase_for_level(mut s.rng, next_step, s.active_level, .None)
+            } else {
+                single_prompt(next_step)
+            }
+            s.prev_phrase = if s.phrase_mode { .Some(s.prompt.notes) } else { .None }
             s.cursor = 0u64
             s.prev_step = .Some(cur_step)
             s.note_shown_ns = now_ns
@@ -944,12 +1194,26 @@ priv fn advance_to_next(mut s: State, now_ns: u64) {
     s.last_summary = "Edellinen: ${note_full_label(cur_step)}${rt_suffix} ✓"
     s.pending_advance = false
     s.misses_this_note = 0u64
+    s.ghost_note = .None
     if s.cursor + 1u64 < s.prompt.len {
         s.cursor += 1u64
     } else {
+        if s.prompt.dir is .Melodic {
+            s.prev_phrase = .Some(s.prompt.notes)
+        }
+        reset_phrase_tracking(mut s)
         let rescue = s.rescue_target
         s.rescue_target = .None
-        s.prompt = pick_next_prompt_for_level(mut s.rng, s.stats, s.active_level, cur_step, s.prev_step, rescue)
+        s.prompt = pick_next_prompt_for_level(
+            mut s.rng,
+            s.stats,
+            s.active_level,
+            cur_step,
+            s.prev_step,
+            rescue,
+            s.phrase_mode,
+            s.prev_phrase,
+        )
         s.cursor = 0u64
         s.prev_step = .Some(cur_step)
     }
@@ -958,17 +1222,56 @@ priv fn advance_to_next(mut s: State, now_ns: u64) {
 }
 
 /// Applies one user or timer message at monotonic time `now_ns` (nanoseconds).
-/// Applies one user or timer message at monotonic time `now_ns` (nanoseconds).
 pub fn on_at_cmds(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, now_ns: u64) {
     match move msg {
         .Guess { pc, pressed_b } => {
             if s.pending_advance { return }
+            mark_activity(mut s, now_ns)
+            let chosen = pc_label(pc, pressed_b)
+            if s.fluent_stage {
+                let expected_idx = if s.fluent.matched < s.prompt.len { s.fluent.matched } else { 0u64 }
+                let expected_step = s.prompt.notes[expected_idx]
+                match s.fluent.push(s.prompt, pc, now_ns) {
+                    .Passed { total_ms, .. } => {
+                        s.ghost_note = .None
+                        s.effect_count += 1u64
+                        s.effect_gen += 1u64
+                        s.pending_advance = true
+                        s.flash = .FluentDone {
+                            phrase_summary: format_phrase_notes(s.prompt.notes, s.prompt.len)
+                            total_ms
+                        }
+                        let delay_ms: i64 = if s.sound_enabled { 1300 } else { 520 }
+                        cmds.after(std.time.millis(delay_ms), .Advance(s.effect_gen))
+                    }
+                    .TooSlow { total_ms, max_gap_ms } => {
+                        s.ghost_note = .None
+                        s.effect_gen += 1u64
+                        s.flash = .FluentTooSlow { total_ms, max_gap_ms }
+                        cmds.after(std.time.millis(1800), .ClearFlash(s.effect_gen))
+                    }
+                    .Progress { matched } => {
+                        s.ghost_note = if matched > 0u64 {
+                            .None
+                        } else {
+                            .Some(ghost_note_for_guess(expected_step, pc))
+                        }
+                        s.effect_gen += 1u64
+                        s.flash = .FluentNote { chosen, matched }
+                        cmds.after(std.time.millis(1600), .ClearFlash(s.effect_gen))
+                    }
+                }
+                return
+            }
             let step = s.active_step()
             s.attempts += 1u64
             s.effect_count += 1u64
             s.effect_gen += 1u64
-            let chosen = pc_label(pc, pressed_b)
             if is_correct_pc(step, pc) {
+                s.ghost_note = .None
+                if s.prompt.dir is .Melodic && s.cursor < PHRASE_LEN {
+                    s.phrase_hit_ns[s.cursor] = now_ns
+                }
                 let rt_ms = elapsed_ms(s.note_shown_ns, now_ns)
                 let is_best = s.correct >= 2u64 && (s.best_rt_ms == 0u64 || rt_ms < s.best_rt_ms)
                 let st = s.stats[step]
@@ -992,6 +1295,7 @@ pub fn on_at_cmds(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, now_ns: u
                     let all_done = s.unlocked_level >= LEVEL_COUNT
                     let next_lvl = if all_done { cleared } else { cleared + 1u64 }
                     s.rescue_target = .None
+                    s.enter_fluent_on_advance = false
                     s.pending_advance = true
                     s.flash = .LevelUp { cleared_level: cleared, next_level: next_lvl, all_done }
                     cmds.after(std.time.millis(1400), .Advance(s.effect_gen))
@@ -999,12 +1303,43 @@ pub fn on_at_cmds(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, now_ns: u
                     if s.prompt.len == 1u64 && s.misses_this_note >= 2u64 {
                         s.rescue_target = .Some(step)
                     }
-                    let delay_ms: i64 = if s.cursor + 1u64 < s.prompt.len { 240 } else { 480 }
+                    let finished_melodic = s.prompt.dir is .Melodic && s.cursor + 1u64 >= s.prompt.len
+                    let phrase_summary = if finished_melodic {
+                        format_phrase_notes(s.prompt.notes, s.prompt.len)
+                    } else {
+                        ""
+                    }
+                    let first_fluent = finished_melodic
+                        && s.fluent_practice
+                        && !s.phrase_had_miss
+                        && is_timing_fluent(s.phrase_hit_ns, s.prompt.len)
+                    let next_fluent = finished_melodic && s.fluent_practice && !first_fluent
+                    s.enter_fluent_on_advance = next_fluent
+                    let delay_ms: i64 = if finished_melodic {
+                        if s.sound_enabled { 1300 } else { 520 }
+                    } else if s.cursor + 1u64 < s.prompt.len {
+                        240
+                    } else {
+                        480
+                    }
                     s.pending_advance = true
-                    s.flash = .Correct { pc, chosen, solved, rt_ms, is_best }
+                    s.flash = .Correct {
+                        pc
+                        chosen
+                        solved
+                        rt_ms
+                        is_best
+                        phrase_summary
+                        next_fluent
+                        first_fluent
+                    }
                     cmds.after(std.time.millis(delay_ms), .Advance(s.effect_gen))
                 }
             } else {
+                s.ghost_note = .Some(ghost_note_for_guess(step, pc))
+                if s.prompt.dir is .Melodic {
+                    s.phrase_had_miss = true
+                }
                 let st = s.stats[step]
                 st.record_miss()
                 s.stats[step] = st
@@ -1026,6 +1361,8 @@ pub fn on_at_cmds(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, now_ns: u
             }
         }
         .StartRun => {
+            mark_activity(mut s, now_ns)
+            reset_phrase_tracking(mut s)
             let target = pick_hardest_target_for_level(s.stats, s.active_level, s.active_step())
             s.prompt = build_guided_run_for_level(mut s.rng, target, s.active_level)
             s.cursor = 0u64
@@ -1036,13 +1373,62 @@ pub fn on_at_cmds(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, now_ns: u
             s.note_shown_ns = now_ns
             s.flash = .Idle
         }
+        .TogglePhraseMode => {
+            mark_activity(mut s, now_ns)
+            s.phrase_mode = !s.phrase_mode
+            let cur_step = s.active_step()
+            if s.phrase_mode {
+                let target = pick_adaptive_note_for_level(mut s.rng, s.stats, s.active_level, cur_step, s.prev_step)
+                s.prompt = build_melodic_phrase_for_level(mut s.rng, target, s.active_level, s.prev_phrase)
+            } else {
+                if s.prompt.dir is .Melodic {
+                    s.prev_phrase = .Some(s.prompt.notes)
+                }
+                s.prompt = single_prompt(pick_adaptive_note_for_level(mut s.rng, s.stats, s.active_level, cur_step, s.prev_step))
+            }
+            reset_phrase_tracking(mut s)
+            s.cursor = 0u64
+            s.misses_this_note = 0u64
+            s.pending_advance = false
+            s.rescue_target = .None
+            s.effect_gen += 1u64
+            s.note_shown_ns = now_ns
+            s.flash = .Idle
+        }
+        .ToggleFluent => {
+            mark_activity(mut s, now_ns)
+            s.fluent_practice = !s.fluent_practice
+            if !s.fluent_practice && (s.fluent_stage || s.enter_fluent_on_advance) {
+                let cur_step = s.active_step()
+                s.prev_phrase = .Some(s.prompt.notes)
+                reset_phrase_tracking(mut s)
+                s.pending_advance = false
+                s.effect_gen += 1u64
+                s.flash = .Idle
+                s.cursor = 0u64
+                s.note_shown_ns = now_ns
+                s.prompt = pick_next_prompt_for_level(
+                    mut s.rng,
+                    s.stats,
+                    s.active_level,
+                    cur_step,
+                    s.prev_step,
+                    .None,
+                    s.phrase_mode,
+                    s.prev_phrase,
+                )
+            }
+        }
         .ToggleGuides => {
+            mark_activity(mut s, now_ns)
             s.show_guides = !s.show_guides
         }
         .TogglePiano => {
+            mark_activity(mut s, now_ns)
             s.piano_mode = !s.piano_mode
         }
         .ToggleMic => {
+            mark_activity(mut s, now_ns)
             s.mic_mode = !s.mic_mode
             s.mic_level_pct = 0u8
             s.mic_hold_pct = 0u8
@@ -1050,22 +1436,45 @@ pub fn on_at_cmds(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, now_ns: u
             s.mic_status = if s.mic_mode { .Listening } else { .Off }
         }
         .MicTick => {}
+        .IdleTick => {
+            if !s.paused && now_ns >= s.last_activity_ns && now_ns - s.last_activity_ns >= IDLE_PAUSE_NS {
+                s.paused = true
+            }
+            if s.fluent_stage && !s.pending_advance && s.fluent.is_stale(now_ns) {
+                s.fluent.matched = 0u64
+            }
+        }
+        .Resume => {
+            mark_activity(mut s, now_ns)
+        }
         .MicUpdate { status, level_pct, hold_pct, detected } => {
             if s.mic_mode {
                 s.mic_status = status
                 s.mic_level_pct = level_pct
                 s.mic_hold_pct = hold_pct
                 s.mic_detected = detected
+                if detected is .Some(_) {
+                    mark_activity(mut s, now_ns)
+                }
             }
         }
         .ToggleSound => {
+            mark_activity(mut s, now_ns)
             s.sound_enabled = !s.sound_enabled
         }
         .SelectLevel(target_level) => {
+            mark_activity(mut s, now_ns)
             let allowed = target_level == LEVEL_FREE || (target_level < LEVEL_COUNT && target_level <= s.unlocked_level)
             if allowed {
                 s.active_level = target_level
-                s.prompt = single_prompt(pick_adaptive_note_for_level(mut s.rng, s.stats, target_level, NOTE_COUNT, .None))
+                s.prev_phrase = .None
+                reset_phrase_tracking(mut s)
+                let first = pick_adaptive_note_for_level(mut s.rng, s.stats, target_level, NOTE_COUNT, .None)
+                s.prompt = if s.phrase_mode {
+                    build_melodic_phrase_for_level(mut s.rng, first, target_level, .None)
+                } else {
+                    single_prompt(first)
+                }
                 s.cursor = 0u64
                 s.misses_this_note = 0u64
                 s.rescue_target = .None
@@ -1077,12 +1486,36 @@ pub fn on_at_cmds(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, now_ns: u
             }
         }
         .Skip => {
+            mark_activity(mut s, now_ns)
             if s.pending_advance {
                 s.effect_gen += 1u64
                 advance_to_next(mut s, now_ns)
+            } else if s.fluent_stage {
+                let last_idx = if s.prompt.len > 0u64 { s.prompt.len - 1u64 } else { 0u64 }
+                let last_step = s.prompt.notes[last_idx]
+                s.prev_phrase = .Some(s.prompt.notes)
+                reset_phrase_tracking(mut s)
+                s.effect_gen += 1u64
+                s.cursor = 0u64
+                s.note_shown_ns = now_ns
+                s.flash = .Idle
+                s.prompt = pick_next_prompt_for_level(
+                    mut s.rng,
+                    s.stats,
+                    s.active_level,
+                    last_step,
+                    s.prev_step,
+                    .None,
+                    s.phrase_mode,
+                    s.prev_phrase,
+                )
             } else {
                 let step = s.active_step()
                 let was_single = s.prompt.len == 1u64
+                if s.prompt.dir is .Melodic {
+                    s.prev_phrase = .Some(s.prompt.notes)
+                }
+                reset_phrase_tracking(mut s)
                 let st = s.stats[step]
                 st.record_skip()
                 s.stats[step] = st
@@ -1093,9 +1526,27 @@ pub fn on_at_cmds(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, now_ns: u
                 s.rescue_target = .None
                 s.effect_gen += 1u64
                 s.prompt = if was_single {
-                    pick_next_prompt_for_level(mut s.rng, s.stats, s.active_level, step, s.prev_step, .Some(step))
+                    pick_next_prompt_for_level(
+                        mut s.rng,
+                        s.stats,
+                        s.active_level,
+                        step,
+                        s.prev_step,
+                        .Some(step),
+                        s.phrase_mode,
+                        s.prev_phrase,
+                    )
                 } else {
-                    pick_next_prompt_for_level(mut s.rng, s.stats, s.active_level, step, s.prev_step, .None)
+                    pick_next_prompt_for_level(
+                        mut s.rng,
+                        s.stats,
+                        s.active_level,
+                        step,
+                        s.prev_step,
+                        .None,
+                        s.phrase_mode,
+                        s.prev_phrase,
+                    )
                 }
                 s.cursor = 0u64
                 s.prev_step = .Some(step)
@@ -1104,6 +1555,8 @@ pub fn on_at_cmds(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, now_ns: u
             }
         }
         .ResetStats => {
+            mark_activity(mut s, now_ns)
+            reset_phrase_tracking(mut s)
             s.correct = 0u64
             s.attempts = 0u64
             s.streak = 0u64
@@ -1115,7 +1568,13 @@ pub fn on_at_cmds(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, now_ns: u
             s.total_solved_ms = 0u64
             s.best_rt_ms = 0u64
             s.last_summary = ""
-            s.prompt = single_prompt(level_first_step(mut s.rng, 0u64))
+            s.prev_phrase = .None
+            let first = level_first_step(mut s.rng, 0u64)
+            s.prompt = if s.phrase_mode {
+                build_melodic_phrase_for_level(mut s.rng, first, 0u64, .None)
+            } else {
+                single_prompt(first)
+            }
             s.cursor = 0u64
             s.misses_this_note = 0u64
             s.rescue_target = .None
@@ -1146,6 +1605,7 @@ priv enum SoundReq {
     Clean(u64)
     Wrong(u64)
     Fanfare
+    Phrase { notes: [u64; 4], len: u64 }
     Stop
 }
 
@@ -1161,15 +1621,24 @@ priv fn app_update(
     mut cmds: ui.Cmds<Msg>,
 ) needs { std.sys.Clock, std.sys.Fs } {
     let active_before = a.state.active_step()
+    let prompt_before = a.state.prompt
+    let cursor_before = a.state.cursor
     let prev_level = a.state.active_level
     let was_pending = a.state.pending_advance
+    let was_fluent_stage = a.state.fluent_stage
     let guess_pc: Option<u64> = match msg {
         .Guess { pc, .. } => .Some(pc)
         _ => .None
     }
     let is_toggle_sound = msg is .ToggleSound
+    let should_stop_sound = match msg {
+        .TogglePhraseMode | .StartRun | .SelectLevel(_) => true
+        .ToggleFluent => was_fluent_stage || was_pending
+        .Skip => was_pending
+        _ => false
+    }
     let should_save = match msg {
-        .Guess { .. } | .Skip | .ToggleGuides | .TogglePiano | .ToggleSound | .SelectLevel(_) | .ResetStats => true
+        .Guess { .. } | .Skip | .TogglePhraseMode | .ToggleFluent | .ToggleGuides | .TogglePiano | .ToggleSound | .SelectLevel(_) | .ResetStats => true
         _ => false
     }
     on_at_cmds(mut a.state, move msg, mut cmds, std.sys.Clock.now())
@@ -1178,14 +1647,35 @@ priv fn app_update(
             let _ = save_stats_to(p, a.state)
         }
     }
-    if is_toggle_sound && !a.state.sound_enabled {
+    if (is_toggle_sound && !a.state.sound_enabled) || should_stop_sound {
         a.pending_sound = .Stop
     } else if a.state.sound_enabled && !was_pending {
         if guess_pc is .Some(pc) {
-            if a.state.flash is .LevelUp { .. } {
+            if was_fluent_stage {
+                match a.state.flash {
+                    .FluentDone { .. } => {
+                        a.pending_sound = .Phrase { notes: prompt_before.notes, len: prompt_before.len }
+                    }
+                    .FluentNote { matched, .. } => {
+                        if !a.state.mic_mode && matched > 0u64 && matched <= prompt_before.len {
+                            a.pending_sound = .Clean(prompt_before.notes[matched - 1u64])
+                        }
+                    }
+                    .FluentTooSlow { .. } => {
+                        if !a.state.mic_mode && prompt_before.len > 0u64 {
+                            a.pending_sound = .Clean(prompt_before.notes[prompt_before.len - 1u64])
+                        }
+                    }
+                    _ => {}
+                }
+            } else if a.state.flash is .LevelUp { .. } {
                 a.pending_sound = .Fanfare
             } else if a.state.flash is .Correct { .. } {
-                a.pending_sound = .Clean(active_before)
+                if prompt_before.dir is .Melodic && cursor_before + 1u64 >= prompt_before.len {
+                    a.pending_sound = .Phrase { notes: prompt_before.notes, len: prompt_before.len }
+                } else {
+                    a.pending_sound = .Clean(active_before)
+                }
             } else if a.state.flash is .Wrong { .. } {
                 a.pending_sound = .Wrong(nearest_semitone_for_pc(active_before, pc))
             }
@@ -1201,10 +1691,13 @@ pub fn main() -> u8 {
         let save_path = resolve_stats_path()
         let muted_by_env = std.sys.Env.var("BLOOD_NOTE_QUIZ_MUTE") == .Some("1")
         let no_mic_by_env = muted_by_env || std.sys.Env.var("BLOOD_NOTE_QUIZ_NO_MIC") == .Some("1")
+        let no_awake_by_env = muted_by_env || std.sys.Env.var("BLOOD_NOTE_QUIZ_NO_AWAKE") == .Some("1")
         let player = SoundPlayer.open(resolve_sound_cache_dir())
         defer SoundPlayer.close(move player)
         let mic = MicCapture.new()
         defer MicCapture.close(move mic)
+        let awake = KeepAwake.new()
+        defer KeepAwake.close(move awake)
         let state = init_state(seed, start_ns)
         if save_path is .Some(p) {
             if load_stats_from(p) is .Some(saved) {
@@ -1218,7 +1711,8 @@ pub fn main() -> u8 {
         while runner.next(
             mut app,
             |a, mut sh| {
-                sh.window(ui.app.MAIN, "Nuottivisa — G-avain", 650.0, 740.0)
+                sh.window(ui.app.MAIN, "Nuottivisa — G-avain", 660.0, 780.0)
+                sh.every("idle_tick", std.time.millis(1000), .IdleTick)
                 if a.state.mic_mode {
                     sh.every("mic_poll", std.time.millis(25), .MicTick)
                 }
@@ -1229,6 +1723,9 @@ pub fn main() -> u8 {
             if !opened {
                 if !runner.is_open(ui.app.MAIN) { return 2u8 }
                 opened = true
+            }
+            if !no_awake_by_env {
+                awake.sync(!app.state.paused, std.sys.Clock.now())
             }
             if app.state.mic_mode && !mic.is_running() && !no_mic_by_env && app.state.mic_status != .Unavailable {
                 if !mic.start() {
@@ -1287,6 +1784,10 @@ pub fn main() -> u8 {
                     .Fanfare => {
                         player.play_fanfare()
                         if mic.is_running() { mic.mute_until(now_sound + MIC_FANFARE_MUTE_NS) }
+                    }
+                    .Phrase { notes, len } => {
+                        player.play_phrase(notes, len)
+                        if mic.is_running() { mic.mute_until(now_sound + MIC_PHRASE_MUTE_NS) }
                     }
                     .Stop => player.stop()
                     .None => {}

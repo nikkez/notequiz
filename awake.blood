@@ -1,0 +1,166 @@
+/// Cross-platform display keep-awake inhibitor and X11 screensaver reset helper.
+namespace note_quiz
+
+/// Duration of silence and input inactivity (ns) before pausing practice (2 minutes).
+pub const IDLE_PAUSE_NS: u64 = 120_000_000_000u64
+/// Minimum interval (ns) between periodic screensaver reset pokes (25 seconds).
+pub const AWAKE_POKE_INTERVAL_NS: u64 = 25_000_000_000u64
+
+/// Returns OS-appropriate long-lived idle/sleep inhibitor commands in preference order.
+/// `target_os`: `0` = Linux, `1` = macOS, `2` = Windows.
+pub fn inhibit_commands(target_os: u8) -> Vec<std.sys.Command> {
+    let out: Vec<std.sys.Command> = []
+    if target_os == 0u8 {
+        let si = std.sys.command("systemd-inhibit")
+        std.sys.arg(mut si, "--what=idle:sleep")
+        std.sys.arg(mut si, "--who=Nuottivisa")
+        std.sys.arg(mut si, "--why=Nuotinlukuharjoittelu")
+        std.sys.arg(mut si, "--mode=block")
+        std.sys.arg(mut si, "sleep")
+        std.sys.arg(mut si, "86400")
+        out.push(move si)
+    } else if target_os == 1u8 {
+        let caf = std.sys.command("caffeinate")
+        std.sys.arg(mut caf, "-d")
+        std.sys.arg(mut caf, "-i")
+        out.push(move caf)
+    } else if target_os == 2u8 {
+        let ps = std.sys.command("powershell")
+        std.sys.arg(mut ps, "-NoProfile")
+        std.sys.arg(mut ps, "-NonInteractive")
+        std.sys.arg(mut ps, "-WindowStyle")
+        std.sys.arg(mut ps, "Hidden")
+        std.sys.arg(mut ps, "-Command")
+        std.sys.arg(mut ps, "Add-Type -Namespace Win32 -Name Power -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern uint SetThreadExecutionState(uint esFlags);'; while (1) { [Win32.Power]::SetThreadExecutionState(0x80000003) | Out-Null; Start-Sleep -Seconds 30 }")
+        out.push(move ps)
+    }
+    out
+}
+
+/// Returns OS-appropriate periodic screensaver reset commands (Linux X11 / dwm).
+/// `target_os`: `0` = Linux, `1` = macOS, `2` = Windows.
+pub fn poke_commands(target_os: u8) -> Vec<std.sys.Command> {
+    let out: Vec<std.sys.Command> = []
+    if target_os == 0u8 {
+        let xs = std.sys.command("xset")
+        std.sys.arg(mut xs, "s")
+        std.sys.arg(mut xs, "reset")
+        out.push(move xs)
+
+        let xd = std.sys.command("xdg-screensaver")
+        std.sys.arg(mut xd, "reset")
+        out.push(move xd)
+    }
+    out
+}
+
+/// Linear handle owning OS sleep/screensaver inhibition subprocesses while practice is active.
+/// Must be consumed by [[KeepAwake.close]] (for example via `defer`).
+pub struct KeepAwake {
+    priv inhibitor: Option<std.sys.IoChild>
+    priv poke: Option<std.sys.IoChild>
+    priv active: bool
+    priv last_poke_ns: u64
+    priv inhibit_failed: bool
+}
+
+/// Creates an inactive keep-awake controller.
+pub fn KeepAwake.new() -> KeepAwake {
+    KeepAwake {
+        inhibitor: .None
+        poke: .None
+        active: false
+        last_poke_ns: 0u64
+        inhibit_failed: false
+    }
+}
+
+/// True when the keep-awake controller is currently holding display/sleep active.
+pub fn KeepAwake.is_active(k: KeepAwake) -> bool {
+    k.active
+}
+
+/// Releases any active inhibitor and poke subprocesses so the screen can sleep normally.
+pub fn KeepAwake.release(mut k: KeepAwake) needs { std.sys.Process } {
+    let prev_inh = std.mem.replace(mut k.inhibitor, .None)
+    match move prev_inh {
+        .Some(c) => std.sys.IoChild.abort(move c)
+        .None => {}
+    }
+    let prev_poke = std.mem.replace(mut k.poke, .None)
+    match move prev_poke {
+        .Some(c) => std.sys.IoChild.abort(move c)
+        .None => {}
+    }
+    k.active = false
+    k.last_poke_ns = 0u64
+}
+
+/// Synchronizes OS sleep inhibition and periodic screensaver resets with `want_awake`.
+pub fn KeepAwake.sync(mut k: KeepAwake, want_awake: bool, now_ns: u64) needs { std.sys.Process } {
+    if !want_awake {
+        k.release()
+        return
+    }
+    let opts = std.sys.SpawnOptions {
+        stdin: .Null
+        stdout: .Null
+        stderr: .Null
+        own_group: true
+        reset_sigpipe: true
+    }
+    k.active = true
+    if k.inhibitor is .None && !k.inhibit_failed {
+        let cmds = inhibit_commands(std.os.target_os())
+        let spawned_any = for i in 0..cmds.len() {
+            let child = try {
+                std.sys.spawn_io(cmds[i], opts)?
+            } catch {
+                std.sys.IoError { .. } => continue
+            }
+            let old = std.mem.replace(mut k.inhibitor, .Some(move child))
+            match move old {
+                .Some(prev) => std.sys.IoChild.abort(move prev)
+                .None => {}
+            }
+            break true
+        } else {
+            false
+        }
+        if !spawned_any {
+            k.inhibit_failed = true
+        }
+    }
+    let should_poke = k.last_poke_ns == 0u64
+        || (now_ns >= k.last_poke_ns && now_ns - k.last_poke_ns >= AWAKE_POKE_INTERVAL_NS)
+    if should_poke {
+        let pcmds = poke_commands(std.os.target_os())
+        for i in 0..pcmds.len() {
+            let child = try {
+                std.sys.spawn_io(pcmds[i], opts)?
+            } catch {
+                std.sys.IoError { .. } => continue
+            }
+            let old = std.mem.replace(mut k.poke, .Some(move child))
+            match move old {
+                .Some(prev) => std.sys.IoChild.abort(move prev)
+                .None => {}
+            }
+            break
+        }
+        k.last_poke_ns = now_ns
+    }
+}
+
+/// Releases all owned subprocess handles and consumes the linear [[KeepAwake]].
+pub fn KeepAwake.close(move k: KeepAwake) needs { std.sys.Process } {
+    let KeepAwake { inhibitor, poke, active: _, last_poke_ns: _, inhibit_failed: _ } = move k
+    match move inhibitor {
+        .Some(c) => std.sys.IoChild.abort(move c)
+        .None => {}
+    }
+    match move poke {
+        .Some(c) => std.sys.IoChild.abort(move c)
+        .None => {}
+    }
+}

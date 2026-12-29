@@ -23,6 +23,7 @@ pub enum RunDirection {
     Single
     Ascending
     Descending
+    Melodic
 }
 
 /// One single note or a 3–4 note ascending/descending run anchored to a landmark.
@@ -310,7 +311,7 @@ pub fn pick_hardest_target_for_level(stats: [NoteStats; 13], level: u64, fallbac
     best_step
 }
 
-/// Chooses either a single note or a guided run strictly inside `level`.
+/// Chooses a single note, guided run, or melodic 4-note phrase strictly inside `level`.
 pub fn pick_next_prompt_for_level(
     mut rng: std.rand.Rng,
     stats: [NoteStats; 13],
@@ -318,7 +319,16 @@ pub fn pick_next_prompt_for_level(
     current: u64,
     prev: Option<u64>,
     force_run_target: Option<u64>,
+    phrase_mode: bool,
+    prev_phrase: Option<[u64; 4]>,
 ) -> NotePrompt {
+    if phrase_mode {
+        if force_run_target is .Some(t) && level_contains_step(level, t) {
+            return build_melodic_phrase_for_level(mut rng, t, level, prev_phrase)
+        }
+        let step = pick_adaptive_note_for_level(mut rng, stats, level, current, prev)
+        return build_melodic_phrase_for_level(mut rng, step, level, prev_phrase)
+    }
     if force_run_target is .Some(t) && level_contains_step(level, t) {
         return build_guided_run_for_level(mut rng, t, level)
     }
@@ -327,17 +337,23 @@ pub fn pick_next_prompt_for_level(
     for i in 0..NOTE_COUNT {
         if level_contains_step(level, i) && stats[i].is_seen() { seen_count += 1u64 }
     }
-    let run_pct: u64 = if level == 0u64 {
-        if seen_count >= 2u64 { 15u64 } else { 0u64 }
+    let (run_pct, phrase_pct): (u64, u64) = if level == 0u64 {
+        if seen_count >= 2u64 { (10u64, 20u64) } else { (0u64, 0u64) }
     } else {
         match stats[step].mastery() {
-            .Hard => 55u64
-            .Learning => 25u64
-            _ => if seen_count >= 2u64 { 15u64 } else { 0u64 }
+            .Hard => (35u64, 20u64)
+            .Learning => (15u64, 25u64)
+            _ => if seen_count >= 2u64 { (10u64, 25u64) } else { (0u64, 0u64) }
         }
     }
-    if run_pct > 0u64 && rng.below(100u64) < run_pct {
+    if run_pct + phrase_pct == 0u64 {
+        return single_prompt(step)
+    }
+    let roll = rng.below(100u64)
+    if roll < run_pct {
         build_guided_run_for_level(mut rng, step, level)
+    } else if roll < run_pct + phrase_pct {
+        build_melodic_phrase_for_level(mut rng, step, level, prev_phrase)
     } else {
         single_prompt(step)
     }

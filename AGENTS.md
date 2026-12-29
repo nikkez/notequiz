@@ -27,7 +27,9 @@ rm -f /tmp/note-quiz /tmp/preview.png
 | `notes.blood` | Diatonic steps (`C4`–`A5`), chromatic pitch classes (`0..12`), Nordic labels (`H`/`B`), landmark hints |
 | `levels.blood` | Skill levels 1–5 + `Vapaa`, per-level note pools, mastery goals, sequential unlock logic |
 | `stats.blood` | `NoteStats`, reaction-time formatting, EMA speed, adaptive weighting, guided runs, struggle rescue |
-| `staff.blood` | Vector-drawn 5-line staff, G-clef, ledger lines, landmark guides, run connectors, ripple/shake effects (`ui.canvas.Ctx`) |
+| `phrases.blood` | Curated 4-note melodic phrase catalog (79 C-major / A-minor motifs), level filtering, repeat avoidance, `FluentMatcher` |
+| `awake.blood` | Cross-platform keep-awake inhibitor (`systemd-inhibit` / `caffeinate` / `SetThreadExecutionState`), X11 reset poke, 2-min idle pause constant |
+| `staff.blood` | Vector-drawn 5-line staff, G-clef, ledger lines, landmark guides, run connectors, phrase slurs, ripple/shake effects (`ui.canvas.Ctx`) |
 | `sound.blood` | `pkg/audio` `FmVoice` WAV synthesis, `tones_v1/` disk cache, cross-platform `SoundPlayer` (`IoChild`) |
 | `mic.blood` | `audio.YinDetector` pitch tracking, RMS gate, 240 ms sustain lock, onset re-arm, echo mute, `MicCapture` (`IoChild`) |
 | `storage.blood` | Atomic JSON persistence (`schema_version: 1`) to `$XDG_DATA_HOME/note_quiz/stats.json` |
