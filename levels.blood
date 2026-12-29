@@ -1,4 +1,4 @@
-/// Progressive skill levels (Tasot 1–5 + Vapaa harjoitus) with per-level note pools and goals.
+/// Progressive skill levels (Levels 1–5 + Free Practice) with per-level note pools and goals.
 namespace note_quiz
 
 /// Number of structured unlockable skill levels (`0..LEVEL_COUNT`).
@@ -6,15 +6,15 @@ pub const LEVEL_COUNT: u64 = 5u64
 /// Special level id for unrestricted free practice across all 13 treble-clef notes.
 pub const LEVEL_FREE: u64 = 5u64
 
-/// Finnish display name for `level` (`0..=4` or `LEVEL_FREE`).
+/// English display name for `level` (`0..=4` or `LEVEL_FREE`).
 pub fn level_name(level: u64) -> str {
     match level {
-        0u64 => "Kiintopisteet"
-        1u64 => "Alarekisteri"
-        2u64 => "Koko viivasto"
-        3u64 => "Koko G-avain"
-        4u64 => "Sujuvuus"
-        _ => "Vapaa harjoitus"
+        0u64 => "Landmarks"
+        1u64 => "Lower Register"
+        2u64 => "Full Staff"
+        3u64 => "Full Treble"
+        4u64 => "Fluency"
+        _ => "Free Practice"
     }
 }
 

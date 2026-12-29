@@ -3,9 +3,9 @@ namespace note_quiz
 
 /// Number of diatonic treble-clef notes in the trainer (C4 through A5).
 pub const NOTE_COUNT: u64 = 13u64
-/// Number of natural pitch classes (C, D, E, F, G, A, H/B).
+/// Number of natural pitch classes (C, D, E, F, G, A, B/H).
 pub const PITCH_COUNT: u64 = 7u64
-/// Number of chromatic pitch classes in one octave (C through H/B).
+/// Number of chromatic pitch classes in one octave (C through B/H).
 pub const CHROMATIC_COUNT: u64 = 12u64
 /// Number of chromatic semitones spanning C4 (`0`) through A5 (`21`).
 pub const SEMITONE_COUNT: u64 = 22u64
@@ -35,7 +35,7 @@ pub fn step_to_pc(step: u64) -> u64 {
     step_to_semitone(step) % CHROMATIC_COUNT
 }
 
-/// Maps a natural pitch index (`0` = C .. `6` = H) to its chromatic pitch class (`0..12`).
+/// Maps a natural pitch index (`0` = C .. `6` = B) to its chromatic pitch class (`0..12`).
 pub fn pitch_to_pc(pitch: u64) -> u64 {
     match pitch {
         0u64 => 0u64
@@ -106,8 +106,8 @@ pub fn ghost_note_for_guess(target_step: u64, pc: u64) -> GhostNote {
     semitone_to_ghost_note(nearest_semitone_for_pc(target_step, pc))
 }
 
-/// Short display label for a chromatic pitch class (`pressed_b` renders 11 as `"B"` instead of `"H"`).
-pub fn pc_label(pc: u64, pressed_b: bool) -> str {
+/// Short display label for a chromatic pitch class (`pressed_h` renders 11 as `"H"` instead of `"B"`).
+pub fn pc_label(pc: u64, pressed_h: bool) -> str {
     match pc {
         0u64 => "C"
         1u64 => "C#"
@@ -120,12 +120,12 @@ pub fn pc_label(pc: u64, pressed_b: bool) -> str {
         8u64 => "G#"
         9u64 => "A"
         10u64 => "A#"
-        11u64 => if pressed_b { "B" } else { "H" }
+        11u64 => if pressed_h { "H" } else { "B" }
         _ => "?"
     }
 }
 
-/// Compact note label with octave (for example `"C4"`, `"G4"`, `"H4"`, `"A5"`).
+/// Compact note label with octave (for example `"C4"`, `"G4"`, `"B4"`, `"A5"`).
 pub fn note_short_label(step: u64) -> str {
     match step {
         0u64 => "C4"
@@ -134,7 +134,7 @@ pub fn note_short_label(step: u64) -> str {
         3u64 => "F4"
         4u64 => "G4"
         5u64 => "A4"
-        6u64 => "H4"
+        6u64 => "B4"
         7u64 => "C5"
         8u64 => "D5"
         9u64 => "E5"
@@ -145,7 +145,7 @@ pub fn note_short_label(step: u64) -> str {
     }
 }
 
-/// Display label shown in feedback messages (for example `"G (G4)"` or `"H / B (H4)"`).
+/// Display label shown in feedback messages (for example `"G (G4)"` or `"B (B4)"`).
 pub fn note_full_label(step: u64) -> str {
     match step {
         0u64 => "C (C4)"
@@ -154,7 +154,7 @@ pub fn note_full_label(step: u64) -> str {
         3u64 => "F (F4)"
         4u64 => "G (G4)"
         5u64 => "A (A4)"
-        6u64 => "H / B (H4)"
+        6u64 => "B (B4)"
         7u64 => "C (C5)"
         8u64 => "D (D5)"
         9u64 => "E (E5)"
@@ -165,23 +165,23 @@ pub fn note_full_label(step: u64) -> str {
     }
 }
 
-/// Concise Finnish landmark coaching hint for `step` without revealing the answer letter directly
+/// Concise English landmark coaching hint for `step` without revealing the answer letter directly
 /// (except where the note itself IS a landmark anchor such as G4, C5, F5, or middle C4).
 pub fn landmark_hint(step: u64) -> str {
     match step {
-        0u64 => "Kiintopiste: oma apuviiva viivaston alla (keski-C)."
-        1u64 => "1 askel ylös apuviivalta (C4) — roikkuu 1. viivan alla."
-        2u64 => "2 askelta alas G-viivalta (2. viiva) — alin viiva."
-        3u64 => "1 askel alas G-viivalta (2. viiva)."
-        4u64 => "Kiintopiste: 2. viiva — G-avaimen kierteen keskipiste."
-        5u64 => "1 askel ylös G-viivalta (2. viiva)."
-        6u64 => "2 askelta ylös G-viivalta — tai 1 askel alas C5-välistä."
-        7u64 => "Kiintopiste: 3. väli alhaalta (ylempi C)."
-        8u64 => "1 askel ylös C5-välistä (3. väli) — 4. viiva."
-        9u64 => "1 askel alas ylimmältä F-viivalta (5. viiva)."
-        10u64 => "Kiintopiste: ylin (5.) viiva (F5)."
-        11u64 => "1 askel ylös ylimmältä F-viivalta (5. viiva)."
-        12u64 => "2 askelta ylös ylimmältä F-viivalta — 1. apuviiva ylhäällä."
+        0u64 => "Landmark: its own ledger line below the staff (middle C)."
+        1u64 => "1 step up from the ledger line (C4) — hanging below line 1."
+        2u64 => "2 steps down from the G line (line 2) — bottom line."
+        3u64 => "1 step down from the G line (line 2)."
+        4u64 => "Landmark: line 2 — center of the treble clef spiral (G4)."
+        5u64 => "1 step up from the G line (line 2)."
+        6u64 => "2 steps up from the G line — or 1 step down from the C5 space."
+        7u64 => "Landmark: space 3 from the bottom (treble C5)."
+        8u64 => "1 step up from the C5 space (space 3) — line 4."
+        9u64 => "1 step down from the top F line (line 5)."
+        10u64 => "Landmark: top line (line 5, F5)."
+        11u64 => "1 step up from the top F line (line 5)."
+        12u64 => "2 steps up from the top F line — 1st ledger line above."
         _ => ""
     }
 }

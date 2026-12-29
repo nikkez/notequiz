@@ -1,6 +1,6 @@
 # Note Quiz (`note_quiz`) — Agent Guide
 
-Standalone Blood desktop GUI app for treble-clef note reading practice (`namespace note_quiz`, package `name: "note_quiz"`, `toolchain: "0.0.25"`). User-facing UI text is in Finnish and uses Nordic note naming (`H`, with `B` accepted as an input alias).
+Standalone Blood desktop GUI app for treble-clef note reading practice (`namespace note_quiz`, package `name: "note_quiz"`, `toolchain: "0.0.25"`). User-facing UI text, documentation, and git commit messages are in **English**, using standard English note naming (`B`, with `H` accepted as an input alias).
 
 See [docs/architecture.md](docs/architecture.md) for system design and [README.md](README.md) for user instructions.
 
@@ -24,8 +24,8 @@ rm -f /tmp/note-quiz /tmp/preview.png
 | File | Responsibility |
 | --- | --- |
 | `package.blood` / `package.lock` | Package manifest (`toolchain: "0.0.25"`, `.Blood` deps, caps, FFI callback grants) |
-| `notes.blood` | Diatonic steps (`C4`–`A5`), chromatic pitch classes (`0..12`), Nordic labels (`H`/`B`), landmark hints |
-| `levels.blood` | Skill levels 1–5 + `Vapaa`, per-level note pools, mastery goals, sequential unlock logic |
+| `notes.blood` | Diatonic steps (`C4`–`A5`), chromatic pitch classes (`0..12`), English labels (`B`, with `H` alias), landmark hints |
+| `levels.blood` | Skill levels 1–5 + `Free`, per-level note pools, mastery goals, sequential unlock logic |
 | `stats.blood` | `NoteStats`, reaction-time formatting, EMA speed, adaptive weighting, guided runs, struggle rescue |
 | `phrases.blood` | Curated 4-note melodic phrase catalog (79 C-major / A-minor motifs), level filtering, repeat avoidance, `FluentMatcher` |
 | `awake.blood` | Cross-platform keep-awake inhibitor (`systemd-inhibit` / `caffeinate` / `SetThreadExecutionState`), X11 reset poke, 2-min idle pause constant |
@@ -39,6 +39,7 @@ rm -f /tmp/note-quiz /tmp/preview.png
 
 ## Architecture & Blood Invariants
 
+- **Language & commits:** Keep all user-facing UI strings, documentation, and git commit messages in English.
 - **Pull-yield runner:** `main()` uses `ui.app.Runner` (`while runner.next(...)`) so linear handles (`SoundPlayer`, `MicCapture`) live in `main()` with `defer *.close(move ...)` while `AppState` stays `Discard`. External events (mic polling via `sh.every("mic_poll", ...)`) inject messages via `runner.send(...)`.
 - **Linear handles:** `Option<std.sys.IoChild>` updates must use `std.mem.replace` followed by `match move old { .Some(c) => std.sys.IoChild.abort(move c), .None => {} }` — never discard with `let _ =`.
 - **Blood syntax & lint:**

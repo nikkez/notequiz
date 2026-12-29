@@ -85,7 +85,7 @@ pub fn hz_to_detected_note(hz: f32) -> Option<DetectedNote> {
     .Some(DetectedNote { pc, octave, cents, hz_tenths })
 }
 
-/// Formats a detected pitch in Finnish notation (for example `"G3 · 196 Hz (+3c)"`).
+/// Formats a detected pitch in readable notation (for example `"G3 · 196 Hz (+3c)"`).
 pub fn format_detected_note(n: DetectedNote) -> str {
     let whole_hz = (n.hz_tenths + 5u32) / 10u32
     let cents_str: str = if n.cents > 0i32 {

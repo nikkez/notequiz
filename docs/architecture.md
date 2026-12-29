@@ -1,4 +1,4 @@
-# Nuottivisa — Architecture
+# Note Quiz — Architecture
 
 Technical reference for `note_quiz` (`/home/nikke/repos/notequiz`), a standalone Blood GUI treble-clef note reading trainer.
 
@@ -25,19 +25,19 @@ Notes span 13 diatonic treble-clef steps (`C4` = `0` through `A5` = `12`). Recog
 
 | Level | Name | Note pool | Target EMA | Min hits | Max weight |
 | --- | --- | --- | --- | --- | --- |
-| 1 | `Kiintopisteet` | `C4, G4, C5, F5` (4) | `≤ 1400 ms` | `2` | `35` |
-| 2 | `Alarekisteri` | `C4–G4` (5) | `≤ 1300 ms` | `2` | `30` |
-| 3 | `Koko viivasto` | `E4–F5` (9) | `≤ 1200 ms` | `2` | `28` |
-| 4 | `Koko G-avain` | `C4–A5` (13) | `≤ 1100 ms` | `2` | `25` |
-| 5 | `Sujuvuus` | `C4–A5` (13) | `≤ 850 ms` | `3` | `18` |
-| Free (`0`) | `Vapaa harjoitus` | `C4–A5` (13) | `≤ 1000 ms` | `2` | `25` |
+| 1 | `Landmarks` | `C4, G4, C5, F5` (4) | `≤ 1400 ms` | `2` | `35` |
+| 2 | `Lower Register` | `C4–G4` (5) | `≤ 1300 ms` | `2` | `30` |
+| 3 | `Full Staff` | `E4–F5` (9) | `≤ 1200 ms` | `2` | `28` |
+| 4 | `Full Treble` | `C4–A5` (13) | `≤ 1100 ms` | `2` | `25` |
+| 5 | `Fluency` | `C4–A5` (13) | `≤ 850 ms` | `3` | `18` |
+| Free (`0`) | `Free Practice` | `C4–A5` (13) | `≤ 1000 ms` | `2` | `25` |
 
 - **Sequential unlock:** Levels 1–5 unlock in order when every note in the active pool satisfies `hits >= min_hits`, `ema_ms <= target_ms`, and `weight() <= max_weight`. Completing a level plays `fanfare.wav`.
 - **Adaptive selection:** Higher weight is assigned to unseen, missed, skipped, or slow notes, always staying inside the active level pool.
 - **Guided runs & rescue:** Pressing `R` builds a 3–4 note ascending/descending run containing the hardest note in the active level. Solving a single note after 2+ misses (or skipping it) queues a struggle rescue run containing that note.
-- **Melodic 4-note phrases (`phrases.blood`):** A curated catalog of 79 C-major / A-minor 4-note motifs (with no adjacent repeated pitch classes so guitar/mic input stays clean). Phrases appear both adaptively mixed into normal practice and exclusively in `Fraasit (L)` mode (`phrase_mode`). Completing all 4 notes displays a summary and replays the melody smoothly via `phrase_play.wav`.
-- **Smart fluent play-through (`Sujuva (V)`, `FluentMatcher` in `phrases.blood`):** When `fluent_practice` is enabled (default `true`), completing a melodic phrase with any miss or hesitation (`gap > 1500 ms` or `total > 4500 ms`) transitions to a teal-accented fluent stage after replaying the reference melody. A 4-slot sliding-window matcher detects a clean, smooth play-through (`gap <= 1500 ms`, `total <= 4500 ms`) even after warm-up noodling, pauses, or restarts — without altering accuracy stats or echo-muting the microphone between notes. A clean, fluent first reading pass is accepted immediately.
-- **Keep-awake & inactivity pause (`awake.blood`):** Holds an OS idle/sleep inhibitor (`systemd-inhibit`, `caffeinate`, or `SetThreadExecutionState`) and pokes `xset s reset` / `xdg-screensaver reset` every 25 s on Linux while practice is active. After 2 minutes (`IDLE_PAUSE_NS`) without user input or a detected microphone note, the app enters `paused` state (`Tauolla`), releases the inhibitor so the display may sleep, and resumes automatically on any note or input.
+- **Melodic 4-note phrases (`phrases.blood`):** A curated catalog of 79 C-major / A-minor 4-note motifs (with no adjacent repeated pitch classes so guitar/mic input stays clean). Phrases appear both adaptively mixed into normal practice and exclusively in `Phrases (L)` mode (`phrase_mode`). Completing all 4 notes displays a summary and replays the melody smoothly via `phrase_play.wav`.
+- **Smart fluent play-through (`Fluent (V)`, `FluentMatcher` in `phrases.blood`):** When `fluent_practice` is enabled (default `true`), completing a melodic phrase with any miss or hesitation (`gap > 1500 ms` or `total > 4500 ms`) transitions to a teal-accented fluent stage after replaying the reference melody. A 4-slot sliding-window matcher detects a clean, smooth play-through (`gap <= 1500 ms`, `total <= 4500 ms`) even after warm-up noodling, pauses, or restarts — without altering accuracy stats or echo-muting the microphone between notes. A clean, fluent first reading pass is accepted immediately.
+- **Keep-awake & inactivity pause (`awake.blood`):** Holds an OS idle/sleep inhibitor (`systemd-inhibit`, `caffeinate`, or `SetThreadExecutionState`) and pokes `xset s reset` / `xdg-screensaver reset` every 25 s on Linux while practice is active. After 2 minutes (`IDLE_PAUSE_NS`) without user input or a detected microphone note, the app enters `paused` state (`Paused`), releases the inhibitor so the display may sleep, and resumes automatically on any note or input.
 - **Landmark guides (`K`):** Overlays anchor hints on the staff; guides also appear automatically after a miss on the current note.
 - **Wrong-note ghost (`staff.blood`):** Incorrect guesses (and non-matching notes in fluent stage) display a translucent gray dashed ghost note (with `#` accidental for sharps) aligned vertically with the active note until corrected or the prompt changes.
 
@@ -59,13 +59,13 @@ Notes span 13 diatonic treble-clef steps (`C4` = `0` through `A5` = `12`). Recog
 
 ## Microphone / Guitar Pitch Detection (`mic.blood`)
 
-Pure-Blood YIN pitch tracking (`audio.YinDetector`) detects pitch class (`C–H`) in **any octave** so guitar (written one octave above sounding pitch), piano, and voice work out of the box.
+Pure-Blood YIN pitch tracking (`audio.YinDetector`) detects pitch class (`C–B`) in **any octave** so guitar (written one octave above sounding pitch), piano, and voice work out of the box.
 
 - **Detector:** `MIC_SAMPLE_RATE = 22_050`, `MIC_MIN_HZ = 75.0` (covers guitar low `E2 = 82.4 Hz`), `MIC_MAX_HZ = 1200.0`, `MIC_WINDOW = 1024`, `MIC_HOP = 441` (20 ms).
 - **Anti-brush filtering:**
   - `MIC_RMS_GATE = 0.032` / `MIC_RMS_RELEASE = 0.016` (ignores soft accidental touches)
   - `MIC_MIN_CLARITY = 0.85`, `MIC_MAX_CENTS = 35`
-  - `MIC_STABLE_HOPS = 12` (12 × 20 ms = **240 ms** of sustained stable pitch before locking a guess; surfaced live via `hold_pct` and the **Lukitaan** bar)
+  - `MIC_STABLE_HOPS = 12` (12 × 20 ms = **240 ms** of sustained stable pitch before locking a guess; surfaced live via `hold_pct` and the **Locking** bar)
   - `MIC_ONSET_RATIO = 1.65` (re-arms on fresh pluck while ringing)
 - **Echo avoidance:** Playing a clean/wrong tone calls `mute_until` for `750 ms` (`950 ms` for fanfare, `1350 ms` for a completed melodic phrase replay).
 - **Raw mono `s16le` capture subprocess:**
@@ -89,7 +89,7 @@ Pure-Blood YIN pitch tracking (`audio.YinDetector`) detects pitch class (`C–H`
 ## Potential Future Directions (Not Implemented)
 
 - Exact guitar-octave matching mode (`written note − 1 octave`) alongside any-octave mode.
-- Bass clef (`F-avain`) and selectable clef modes.
+- Bass clef and selectable clef modes.
 - Accidentals (`#` / `♭`) and key signatures.
 - In-UI microphone sensitivity / sustain duration tuning (currently constants in `mic.blood`).
 - Configurable audio input device selection for multi-interface setups.

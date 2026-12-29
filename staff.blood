@@ -10,7 +10,7 @@ priv const STAFF_LEFT: f32 = 34.0
 priv const STAFF_RIGHT: f32 = 406.0
 priv const LINE_GAP: f32 = 18.0
 /// Vertical position of the bottom staff line (E4, `step == 2`).
-/// Lines 1..5 sit at y = 131, 113 (G4), 95 (H4/B4), 77 (D5), and 59 (F5).
+/// Lines 1..5 sit at y = 131, 113 (G4), 95 (B4), 77 (D5), and 59 (F5).
 priv const BOTTOM_LINE_Y: f32 = 131.0
 priv const TOP_LINE_Y: f32 = 59.0
 priv const PI_F32: f32 = 3.1415926

@@ -28,10 +28,10 @@ test "is_correct_pc, pc_label, and landmark_hint cover all 13 notes and chromati
     assert pc_label(1u64, false) == "C#"
     assert pc_label(3u64, false) == "D#"
     assert pc_label(7u64, false) == "G"
-    assert pc_label(11u64, false) == "H"
-    assert pc_label(11u64, true) == "B"
+    assert pc_label(11u64, false) == "B"
+    assert pc_label(11u64, true) == "H"
     assert note_short_label(0u64) == "C4"
-    assert note_short_label(6u64) == "H4"
+    assert note_short_label(6u64) == "B4"
     assert note_short_label(12u64) == "A5"
 }
 
@@ -94,7 +94,7 @@ test "NoteStats tracks EMA speed, mastery transitions, and hardest summary" {
     stats[4u64] = fast
     assert stats[4u64].mastery() is .Mastered
     assert stats[4u64].weight() <= 25u64
-    assert hardest_notes_summary_for_level(stats, LEVEL_FREE) == "Kaikki harjoitellut hallussa!"
+    assert hardest_notes_summary_for_level(stats, LEVEL_FREE) == "All practiced notes mastered!"
 
     let hard = stats[12u64]
     hard.record_miss()
@@ -104,9 +104,9 @@ test "NoteStats tracks EMA speed, mastery transitions, and hardest summary" {
     assert stats[12u64].mastery() is .Hard
     assert stats[12u64].weight() >= 65u64
     assert stats[12u64].weight() > stats[4u64].weight() * 4u64
-    assert hardest_notes_summary_for_level(stats, LEVEL_FREE) == "Harjoiteltavat: A5"
+    assert hardest_notes_summary_for_level(stats, LEVEL_FREE) == "Focus notes: A5"
     // Level 0 summary ignores A5 because A5 is outside Level 0.
-    assert hardest_notes_summary_for_level(stats, 0u64) == "Kaikki harjoitellut hallussa!"
+    assert hardest_notes_summary_for_level(stats, 0u64) == "All practiced notes mastered!"
 
     let w_before = hard.weight()
     let ema_before = hard.ema_ms
@@ -197,17 +197,17 @@ test "guided runs, relational hints, struggle rescue, guides toggle, and timing 
     assert !s.show_guides
 
     // Two misses on A5 show landmark hint and queue struggle rescue run.
-    step_on(mut scene, mut s, .Guess { pc: 0u64, pressed_b: false }, 1_500_000_000u64)
+    step_on(mut scene, mut s, .Guess { pc: 0u64, pressed_h: false }, 1_500_000_000u64)
     assert s.misses_this_note == 1u64
     match s.flash {
-        .Wrong { hint, .. } => assert hint.contains("F-viivalta")
+        .Wrong { hint, .. } => assert hint.contains("F line")
         _ => assert false
     }
-    step_on(mut scene, mut s, .Guess { pc: 2u64, pressed_b: false }, 2_000_000_000u64)
+    step_on(mut scene, mut s, .Guess { pc: 2u64, pressed_h: false }, 2_000_000_000u64)
     assert s.misses_this_note == 2u64
 
     // Solving A5 after 2 misses queues rescue_target = Some(12), launching a guided run containing A5.
-    step_on(mut scene, mut s, .Guess { pc: 9u64, pressed_b: false }, 2_800_000_000u64)
+    step_on(mut scene, mut s, .Guess { pc: 9u64, pressed_h: false }, 2_800_000_000u64)
     assert s.rescue_target == .Some(12u64)
     step_on(mut scene, mut s, .Advance(s.effect_gen), 3_300_000_000u64)
     assert s.prompt.len >= 3u64
@@ -220,15 +220,15 @@ test "guided runs, relational hints, struggle rescue, guides toggle, and timing 
 
     // Solve note 0 in the run -> cursor advances to 1.
     let first_pc = step_to_pc(s.active_step())
-    step_on(mut scene, mut s, .Guess { pc: first_pc, pressed_b: false }, 4_000_000_000u64)
+    step_on(mut scene, mut s, .Guess { pc: first_pc, pressed_h: false }, 4_000_000_000u64)
     step_on(mut scene, mut s, .Advance(s.effect_gen), 4_240_000_000u64)
     assert s.cursor == 1u64
 
     // Wrong guess at cursor 1 inside a run produces a relational step hint.
     let wrong_pc = (step_to_pc(s.active_step()) + 3u64) % CHROMATIC_COUNT
-    step_on(mut scene, mut s, .Guess { pc: wrong_pc, pressed_b: false }, 4_700_000_000u64)
+    step_on(mut scene, mut s, .Guess { pc: wrong_pc, pressed_h: false }, 4_700_000_000u64)
     match s.flash {
-        .Wrong { hint, .. } => assert hint.contains("askel")
+        .Wrong { hint, .. } => assert hint.contains("step")
         _ => assert false
     }
 
@@ -586,7 +586,7 @@ test "skill levels unlock sequentially, play fanfare WAV, and persist across res
                 s.note_shown_ns = t_ns
                 s.pending_advance = false
                 s.flash = .Idle
-                step_on(mut scene, mut s, .Guess { pc: step_to_pc(st), pressed_b: false }, t_ns + 700_000_000u64)
+                step_on(mut scene, mut s, .Guess { pc: step_to_pc(st), pressed_h: false }, t_ns + 700_000_000u64)
                 t_ns += 1_000_000_000u64
                 if round == 1u64 && i == 3u64 {
                     match s.flash {
@@ -660,7 +660,7 @@ test "hz_to_detected_note quantizes guitar and treble pitches accurately" {
     assert e5.pc == 4u64 && e5.octave == 5i32 && e5.cents == 0i32
 
     let .Some(b3) = hz_to_detected_note(246.9417) else { assert false; return }
-    assert b3.pc == 11u64 && format_detected_note(b3).contains("H3")
+    assert b3.pc == 11u64 && format_detected_note(b3).contains("B3")
 
     // +10 cents sharp of A4.
     let .Some(sharp_a4) = hz_to_detected_note(442.548) else { assert false; return }
@@ -915,13 +915,13 @@ test "TogglePhraseMode, solving 4-note melody, level switching, and backward-com
         // Solve first note -> cursor advances to 1.
         let p0 = s.prompt
         let t_ns: u64 = 1_500_000_000u64
-        step_on(mut scene, mut s, .Guess { pc: step_to_pc(p0.notes[0u64]), pressed_b: false }, t_ns)
+        step_on(mut scene, mut s, .Guess { pc: step_to_pc(p0.notes[0u64]), pressed_h: false }, t_ns)
         step_on(mut scene, mut s, .Advance(s.effect_gen), t_ns + 300_000_000u64)
         assert s.cursor == 1u64
 
         // Wrong guess at cursor 1 marks phrase_had_miss and produces a hint.
         let wrong_pc = (step_to_pc(s.active_step()) + 3u64) % CHROMATIC_COUNT
-        step_on(mut scene, mut s, .Guess { pc: wrong_pc, pressed_b: false }, t_ns + 500_000_000u64)
+        step_on(mut scene, mut s, .Guess { pc: wrong_pc, pressed_h: false }, t_ns + 500_000_000u64)
         assert s.phrase_had_miss
         match s.flash {
             .Wrong { hint, .. } => assert !hint.is_empty()
@@ -933,7 +933,7 @@ test "TogglePhraseMode, solving 4-note melody, level switching, and backward-com
         let entered_fluent = false
         for idx in 1..4u64 {
             let gt = t_ns + (idx + 1u64) * 1_000_000_000u64
-            step_on(mut scene, mut s, .Guess { pc: step_to_pc(p0.notes[idx]), pressed_b: false }, gt)
+            step_on(mut scene, mut s, .Guess { pc: step_to_pc(p0.notes[idx]), pressed_h: false }, gt)
             match s.flash {
                 .Correct { phrase_summary, next_fluent, first_fluent, .. } => {
                     if idx == 3u64 {
@@ -961,7 +961,7 @@ test "TogglePhraseMode, solving 4-note melody, level switching, and backward-com
         let attempts_before = s.attempts
         let streak_before = s.streak
         let noodle_pc = (step_to_pc(p0.notes[0u64]) + 1u64) % CHROMATIC_COUNT
-        step_on(mut scene, mut s, .Guess { pc: noodle_pc, pressed_b: false }, 8_000_000_000u64)
+        step_on(mut scene, mut s, .Guess { pc: noodle_pc, pressed_h: false }, 8_000_000_000u64)
         assert s.attempts == attempts_before
         assert s.streak == streak_before
         match s.flash {
@@ -972,7 +972,7 @@ test "TogglePhraseMode, solving 4-note melody, level switching, and backward-com
         // Smooth play-through triggers FluentDone and Advance moves to a new phrase.
         for idx in 0..4u64 {
             let ft = 9_000_000_000u64 + idx * 600_000_000u64
-            step_on(mut scene, mut s, .Guess { pc: step_to_pc(p0.notes[idx]), pressed_b: false }, ft)
+            step_on(mut scene, mut s, .Guess { pc: step_to_pc(p0.notes[idx]), pressed_h: false }, ft)
             if idx == 3u64 {
                 match s.flash {
                     .FluentDone { total_ms, .. } => assert total_ms == 1800u64
@@ -997,7 +997,7 @@ test "TogglePhraseMode, solving 4-note melody, level switching, and backward-com
         let p1 = s.prompt
         for idx in 0..4u64 {
             let ct = 13_000_000_000u64 + idx * 600_000_000u64
-            step_on(mut scene, mut s, .Guess { pc: step_to_pc(p1.notes[idx]), pressed_b: false }, ct)
+            step_on(mut scene, mut s, .Guess { pc: step_to_pc(p1.notes[idx]), pressed_h: false }, ct)
             if idx == 3u64 {
                 match s.flash {
                     .Correct { next_fluent, first_fluent, .. } => {
@@ -1198,14 +1198,14 @@ test "semitone_to_ghost_note, ghost_note_for_guess, and staff ghost note renderi
     s.prompt = single_prompt(4u64) // G4
     let scene = ui.Scene.open<Msg>(64, 660.0, 780.0)
     let shell = ui.Window.headless(.Dark)
-    step_on(mut scene, mut s, .Guess { pc: 5u64, pressed_b: false }, 1_500_000_000u64)
+    step_on(mut scene, mut s, .Guess { pc: 5u64, pressed_h: false }, 1_500_000_000u64)
     assert s.ghost_note == .Some(GhostNote { step: 3u64, is_sharp: false })
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
 
     step_on(mut scene, mut s, .ClearFlash(s.effect_gen), 2_500_000_000u64)
     assert s.ghost_note == .Some(GhostNote { step: 3u64, is_sharp: false })
 
-    step_on(mut scene, mut s, .Guess { pc: 7u64, pressed_b: false }, 3_000_000_000u64)
+    step_on(mut scene, mut s, .Guess { pc: 7u64, pressed_h: false }, 3_000_000_000u64)
     assert s.ghost_note is .None
 
     // Fluent stage: non-matching note sets ghost, matching note clears it.
@@ -1214,9 +1214,9 @@ test "semitone_to_ghost_note, ghost_note_for_guess, and staff ghost note renderi
     s.prompt = NotePrompt { notes: [0u64, 2u64, 4u64, 7u64], len: 4u64, dir: .Melodic }
     s.fluent_stage = true
     s.fluent.reset()
-    step_on(mut scene, mut s, .Guess { pc: 1u64, pressed_b: false }, 4_000_000_000u64)
+    step_on(mut scene, mut s, .Guess { pc: 1u64, pressed_h: false }, 4_000_000_000u64)
     assert s.ghost_note == .Some(GhostNote { step: 0u64, is_sharp: true })
-    step_on(mut scene, mut s, .Guess { pc: 0u64, pressed_b: false }, 4_400_000_000u64)
+    step_on(mut scene, mut s, .Guess { pc: 0u64, pressed_h: false }, 4_400_000_000u64)
     assert s.ghost_note is .None
 }
 

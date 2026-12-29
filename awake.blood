@@ -13,8 +13,8 @@ pub fn inhibit_commands(target_os: u8) -> Vec<std.sys.Command> {
     if target_os == 0u8 {
         let si = std.sys.command("systemd-inhibit")
         std.sys.arg(mut si, "--what=idle:sleep")
-        std.sys.arg(mut si, "--who=Nuottivisa")
-        std.sys.arg(mut si, "--why=Nuotinlukuharjoittelu")
+        std.sys.arg(mut si, "--who=NoteQuiz")
+        std.sys.arg(mut si, "--why=Sight-reading practice")
         std.sys.arg(mut si, "--mode=block")
         std.sys.arg(mut si, "sleep")
         std.sys.arg(mut si, "86400")

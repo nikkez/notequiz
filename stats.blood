@@ -359,7 +359,7 @@ pub fn pick_next_prompt_for_level(
     }
 }
 
-/// Returns a short Finnish summary naming up to 3 hardest notes in `level` needing practice.
+/// Returns a short English summary naming up to 3 hardest notes in `level` needing practice.
 pub fn hardest_notes_summary_for_level(stats: [NoteStats; 13], level: u64) -> str {
     let any_seen = false
     for step in 0..NOTE_COUNT {
@@ -392,13 +392,13 @@ pub fn hardest_notes_summary_for_level(stats: [NoteStats; 13], level: u64) -> st
             break
         }
     }
-    if count == 0u64 { return "Kaikki harjoitellut hallussa!" }
+    if count == 0u64 { return "All practiced notes mastered!" }
     if count == 1u64 {
-        "Harjoiteltavat: ${note_short_label(picked[0u64])}"
+        "Focus notes: ${note_short_label(picked[0u64])}"
     } else if count == 2u64 {
-        "Harjoiteltavat: ${note_short_label(picked[0u64])}, ${note_short_label(picked[1u64])}"
+        "Focus notes: ${note_short_label(picked[0u64])}, ${note_short_label(picked[1u64])}"
     } else {
-        "Harjoiteltavat: ${note_short_label(picked[0u64])}, ${note_short_label(picked[1u64])}, ${note_short_label(picked[2u64])}"
+        "Focus notes: ${note_short_label(picked[0u64])}, ${note_short_label(picked[1u64])}, ${note_short_label(picked[2u64])}"
     }
 }
 

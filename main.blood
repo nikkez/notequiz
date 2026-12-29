@@ -3,7 +3,7 @@ namespace note_quiz
 
 @derive(Eq, Show, Copy)
 pub enum Msg {
-    Guess { pc: u64, pressed_b: bool }
+    Guess { pc: u64, pressed_h: bool }
     Advance(u64)
     ClearFlash(u64)
     StartRun
@@ -84,7 +84,7 @@ pub fn State.active_step(s: State) -> u64 {
     if s.cursor < s.prompt.len { s.prompt.notes[s.cursor] } else { s.prompt.notes[0u64] }
 }
 
-/// Initializes a quiz state on Level 1 (`Kiintopisteet`), seeded with `seed` and timed from `now_ns`.
+/// Initializes a quiz state on Level 1 (`Landmarks`), seeded with `seed` and timed from `now_ns`.
 pub fn init_state(seed: u64, now_ns: u64) -> State {
     let rng = std.rand.seeded(seed)
     let first = level_first_step(mut rng, 0u64)
@@ -134,11 +134,11 @@ pub fn init_state(seed: u64, now_ns: u64) -> State {
 }
 
 /// Binds both lowercase and uppercase forms of a note key (with or without Shift).
-priv fn bind_note_key(mut v: ui.View<Msg>, lo: u32, hi: u32, pc: u64, pressed_b: bool) {
-    v.key(ui.KeyIn.Char { ch: lo }, ui.Mods {}, .Guess { pc, pressed_b })
-    v.key(ui.KeyIn.Char { ch: hi }, ui.Mods {}, .Guess { pc, pressed_b })
-    v.key(ui.KeyIn.Char { ch: hi }, ui.Mods { shift: true }, .Guess { pc, pressed_b })
-    v.key(ui.KeyIn.Char { ch: lo }, ui.Mods { shift: true }, .Guess { pc, pressed_b })
+priv fn bind_note_key(mut v: ui.View<Msg>, lo: u32, hi: u32, pc: u64, pressed_h: bool) {
+    v.key(ui.KeyIn.Char { ch: lo }, ui.Mods {}, .Guess { pc, pressed_h })
+    v.key(ui.KeyIn.Char { ch: hi }, ui.Mods {}, .Guess { pc, pressed_h })
+    v.key(ui.KeyIn.Char { ch: hi }, ui.Mods { shift: true }, .Guess { pc, pressed_h })
+    v.key(ui.KeyIn.Char { ch: lo }, ui.Mods { shift: true }, .Guess { pc, pressed_h })
 }
 
 /// Binds both lowercase and uppercase forms of a shortcut key.
@@ -157,16 +157,16 @@ priv fn build_wrong_hint(s: State) -> str {
         if cur_note > prev_note {
             let diff = cur_note - prev_note
             if diff == 1u64 {
-                return "1 askel ylös edellisestä (${note_short_label(prev_note)})"
+                return "1 step up from previous (${note_short_label(prev_note)})"
             } else if diff == 2u64 {
-                return "2 askelta ylös (terssi) edellisestä (${note_short_label(prev_note)})"
+                return "2 steps up (third) from previous (${note_short_label(prev_note)})"
             }
         } else if prev_note > cur_note {
             let diff = prev_note - cur_note
             if diff == 1u64 {
-                return "1 askel alas edellisestä (${note_short_label(prev_note)})"
+                return "1 step down from previous (${note_short_label(prev_note)})"
             } else if diff == 2u64 {
-                return "2 askelta alas (terssi) edellisestä (${note_short_label(prev_note)})"
+                return "2 steps down (third) from previous (${note_short_label(prev_note)})"
             }
         }
     }
@@ -237,10 +237,10 @@ priv fn draw_note_key(mut v: ui.View<Msg>, pc: u64, label: str, flash: Flash, t:
         color: .Some(sub_color)
     })
     v.col("key_${pc}", ui.Box { w: .Fill, h: .Fixed(56.0), align: .Center, justify: .Center, gap: 1.0, style: tile_st }) { mut v =>
-        v.on_click(.Guess { pc, pressed_b: false })
+        v.on_click(.Guess { pc, pressed_h: false })
         v.text("lbl", label, letter_st)
         if pc == 11u64 {
-            v.text("alt", "tai B", sub_st)
+            v.text("alt", "or H", sub_st)
         }
     }
 }
@@ -315,7 +315,7 @@ priv fn draw_white_key(
         color: .Some(note_color)
     })
     v.col("wk_${idx}", ui.Box { w: .Fixed(74.0), h: .Fill, align: .Center, justify: .End, gap: 1.0, style: key_st }) { mut v =>
-        v.on_click(.Guess { pc, pressed_b: false })
+        v.on_click(.Guess { pc, pressed_h: false })
         v.text("cap", keycap, cap_st)
         if show_note_names {
             v.text("note", note_lbl, note_st)
@@ -383,7 +383,7 @@ priv fn draw_black_key(
         color: .Some(note_color)
     })
     v.col("bk_${pc}", ui.Box { w: .Fixed(46.0), h: .Fill, align: .Center, justify: .End, gap: 1.0, style: key_st }) { mut v =>
-        v.on_click(.Guess { pc, pressed_b: false })
+        v.on_click(.Guess { pc, pressed_h: false })
         v.text("cap", keycap, cap_st)
         if show_note_names {
             v.text("note", note_lbl, note_st)
@@ -395,7 +395,7 @@ priv fn draw_black_key(
 priv fn draw_piano_keyboard(mut v: ui.View<Msg>, flash: Flash, show_note_names: bool) {
     let white_pcs: [u64; 7] = [0u64, 2u64, 4u64, 5u64, 7u64, 9u64, 11u64]
     let white_caps: [str; 7] = ["A", "S", "D", "F", "G", "H", "J"]
-    let white_notes: [str; 7] = ["C", "D", "E", "F", "G", "A", "H"]
+    let white_notes: [str; 7] = ["C", "D", "E", "F", "G", "A", "B"]
     v.col("piano_wrap", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
         v.stack("piano", ui.Box { w: .Fixed(530.0), h: .Fixed(116.0) }) { mut v =>
             v.row("white_keys", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }) { mut v =>
@@ -449,33 +449,33 @@ priv fn draw_mic_bar(
         color: .Some(pitch_color)
     })
     let pitch_txt: str = match detected {
-        .Some(n) => "Kuultu: ${format_detected_note(n)}"
+        .Some(n) => "Heard: ${format_detected_note(n)}"
         .None => match status {
-            .Unavailable => "Mikrofonia ei voitu avata"
-            .MutedEcho => "Odotetaan palauteäänen loppumista..."
-            _ => "Soita nuotti kitaralla..."
+            .Unavailable => "Could not open microphone"
+            .MutedEcho => "Waiting for feedback tone to finish..."
+            _ => "Play a note on your instrument..."
         }
     }
     v.col("mic_card", ui.Box { gap: 6.0, style: bar_st }) { mut v =>
         v.row("mic_top", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
             match status {
-                .Listening => ui.kit.badge(mut v, "mic_st", "Kuuntelee", .Ok, .Dark)
-                .MutedEcho => ui.kit.badge(mut v, "mic_st", "Kaiku mykistetty", .Neutral, .Dark)
-                .Unavailable => ui.kit.badge(mut v, "mic_st", "Ei yhteyttä", .Warn, .Dark)
-                .Off => ui.kit.badge(mut v, "mic_st", "Pois", .Neutral, .Dark)
+                .Listening => ui.kit.badge(mut v, "mic_st", "Listening", .Ok, .Dark)
+                .MutedEcho => ui.kit.badge(mut v, "mic_st", "Echo muted", .Neutral, .Dark)
+                .Unavailable => ui.kit.badge(mut v, "mic_st", "Unavailable", .Warn, .Dark)
+                .Off => ui.kit.badge(mut v, "mic_st", "Off", .Neutral, .Dark)
             }
             v.text("mic_pitch", pitch_txt, pitch_st)
             v.space()
             if hold_pct > 0u8 {
                 v.row("mic_hold_row", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
-                    v.text("mic_hold_lbl", "Lukitaan", hint_st)
+                    v.text("mic_hold_lbl", "Locking", hint_st)
                     v.col("mic_hold_wrap", ui.Box { w: .Fixed(96.0), h: .Hug }) { mut v =>
                         let hold_val = hold_pct.to_f32() / 100.0
                         ui.kit.progress_bar(mut v, "mic_hold", hold_val, 0.0, .Dark)
                     }
                 }
             } else {
-                v.text("mic_oct", "Mikä tahansa oktaavi", hint_st)
+                v.text("mic_oct", "Any octave", hint_st)
             }
         }
         let lvl_val = level_pct.to_f32() / 100.0
@@ -644,11 +644,11 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     let stats_sub_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.muted) })
 
     let score_text: str = if s.correct > 0u64 {
-        "Oikein ${s.correct}/${s.attempts}  ·  Putki ${s.streak}  ·  Ka ${format_rt(s.total_solved_ms / s.correct)}"
+        "Correct ${s.correct}/${s.attempts}  ·  Streak ${s.streak}  ·  Avg ${format_rt(s.total_solved_ms / s.correct)}"
     } else {
-        "Oikein ${s.correct}/${s.attempts}  ·  Putki ${s.streak}"
+        "Correct ${s.correct}/${s.attempts}  ·  Streak ${s.streak}"
     }
-    let labels: [str; 7] = ["C", "D", "E", "F", "G", "A", "H"]
+    let labels: [str; 7] = ["C", "D", "E", "F", "G", "A", "B"]
     let phrase_btn = ui.kit.ButtonStyle {
         kind: if s.phrase_mode { .Primary } else { .Secondary }
         size: .Sm
@@ -704,8 +704,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             bind_note_key(mut v, 'f', 'F', 5u64, false)
             bind_note_key(mut v, 'g', 'G', 7u64, false)
             bind_note_key(mut v, 'a', 'A', 9u64, false)
-            bind_note_key(mut v, 'h', 'H', 11u64, false)
-            bind_note_key(mut v, 'b', 'B', 11u64, true)
+            bind_note_key(mut v, 'b', 'B', 11u64, false)
+            bind_note_key(mut v, 'h', 'H', 11u64, true)
         }
         v.key(ui.KeyIn.Char { ch: '1' }, ui.Mods {}, .SelectLevel(0u64))
         v.key(ui.KeyIn.Char { ch: '2' }, ui.Mods {}, .SelectLevel(1u64))
@@ -724,33 +724,33 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
 
         v.row("header", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            v.text("title", "Nuottivisa", title_st)
-            ui.kit.badge(mut v, "clef_badge", "G-avain", .Accent, .Dark)
+            v.text("title", "Note Quiz", title_st)
+            ui.kit.badge(mut v, "clef_badge", "Treble Clef", .Accent, .Dark)
             if s.paused {
-                ui.kit.badge(mut v, "pause_badge", "Tauolla", .Warn, .Dark)
+                ui.kit.badge(mut v, "pause_badge", "Paused", .Warn, .Dark)
             }
             if s.phrase_mode {
-                ui.kit.badge(mut v, "phrase_mode_badge", "Fraasit", .Accent, .Dark)
+                ui.kit.badge(mut v, "phrase_mode_badge", "Phrases", .Accent, .Dark)
             }
             if s.piano_mode {
                 ui.kit.badge(mut v, "piano_badge", "Piano", .Neutral, .Dark)
             }
             if s.mic_mode {
                 let mic_kind = if s.mic_status == .Unavailable { ui.kit.BadgeTone.Warn } else { ui.kit.BadgeTone.Ok }
-                ui.kit.badge(mut v, "mic_badge", "Mikrofoni", mic_kind, .Dark)
+                ui.kit.badge(mut v, "mic_badge", "Mic", mic_kind, .Dark)
             }
             if s.unlocked_level >= LEVEL_COUNT {
-                ui.kit.badge(mut v, "master_badge", "Mestari ★", .Ok, .Dark)
+                ui.kit.badge(mut v, "master_badge", "Master ★", .Ok, .Dark)
             }
             if s.prompt.len > 1u64 {
                 if s.fluent_stage {
                     let f_tone = if s.fluent.matched > 0u64 { ui.kit.BadgeTone.Ok } else { ui.kit.BadgeTone.Accent }
-                    ui.kit.badge(mut v, "run_badge", "Sujuva ♪ ${s.fluent.matched}/${s.prompt.len}", f_tone, .Dark)
+                    ui.kit.badge(mut v, "run_badge", "Fluent ♪ ${s.fluent.matched}/${s.prompt.len}", f_tone, .Dark)
                 } else {
                     match s.prompt.dir {
-                        .Ascending => ui.kit.badge(mut v, "run_badge", "Nouseva ↗ ${s.cursor + 1}/${s.prompt.len}", .Link, .Dark)
-                        .Descending => ui.kit.badge(mut v, "run_badge", "Laskeva ↘ ${s.cursor + 1}/${s.prompt.len}", .Warn, .Dark)
-                        .Melodic => ui.kit.badge(mut v, "run_badge", "Melodia ♪ ${s.cursor + 1}/${s.prompt.len}", .Link, .Dark)
+                        .Ascending => ui.kit.badge(mut v, "run_badge", "Asc ↗ ${s.cursor + 1}/${s.prompt.len}", .Link, .Dark)
+                        .Descending => ui.kit.badge(mut v, "run_badge", "Desc ↘ ${s.cursor + 1}/${s.prompt.len}", .Warn, .Dark)
+                        .Melodic => ui.kit.badge(mut v, "run_badge", "Melody ♪ ${s.cursor + 1}/${s.prompt.len}", .Link, .Dark)
                         .Single => {}
                     }
                 }
@@ -762,12 +762,12 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         v.col("level_card", ui.Box { gap: 7.0, style: lvl_card_st }) { mut v =>
             let (done, total) = level_progress(s.active_level, s.stats)
             let lvl_heading: str = if s.active_level == LEVEL_FREE {
-                "Vapaa harjoitus"
+                "Free Practice"
             } else {
-                "Taso ${s.active_level + 1}: ${level_name(s.active_level)}"
+                "Level ${s.active_level + 1}: ${level_name(s.active_level)}"
             }
             let lvl_goal: str = if s.active_level == LEVEL_FREE {
-                "kaikki 13 nuottia"
+                "all 13 notes"
             } else {
                 "${done}/${total}  ·  ≤ ${format_rt(level_target_ms(s.active_level))}"
             }
@@ -781,7 +781,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     draw_level_pill(mut v, 2u64, "3", s.active_level, s.unlocked_level, t)
                     draw_level_pill(mut v, 3u64, "4", s.active_level, s.unlocked_level, t)
                     draw_level_pill(mut v, 4u64, "5", s.active_level, s.unlocked_level, t)
-                    draw_level_pill(mut v, LEVEL_FREE, "Vapaa", s.active_level, s.unlocked_level, t)
+                    draw_level_pill(mut v, LEVEL_FREE, "Free", s.active_level, s.unlocked_level, t)
                 }
             }
             if s.active_level < LEVEL_COUNT && total > 0u64 {
@@ -818,10 +818,10 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             })
             let resume_btn = ui.kit.ButtonStyle { kind: .Primary, size: .Sm, radius: 6.0 }
             v.row("pause_card", ui.Box { align: .Center, gap: 8.0, style: pause_st }) { mut v =>
-                ui.kit.badge(mut v, "pause_b", "Tauolla", .Warn, .Dark)
-                v.text("pause_t", "Harjoitus tauolla (2 min ilman säveliä) — näyttö saa sammua.", pause_txt_st)
+                ui.kit.badge(mut v, "pause_b", "Paused", .Warn, .Dark)
+                v.text("pause_t", "Practice paused (2 min of silence) — screen may sleep.", pause_txt_st)
                 v.space()
-                ui.kit.button(mut v, "resume_btn", "Jatka", resume_btn, .Dark, .Resume)
+                ui.kit.button(mut v, "resume_btn", "Resume", resume_btn, .Dark, .Resume)
             }
         }
 
@@ -843,17 +843,17 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                         font: ui.Font.sized(13.5, ui.FACE_MEDIUM)
                         color: .Some(ui.Color.from_rgb(0x4ade80u32, 1.0))
                     })
-                    let best_tag = if is_best { "  ·  Ennätys!" } else { "" }
+                    let best_tag = if is_best { "  ·  New best!" } else { "" }
                     let msg_txt: str = if !phrase_summary.is_empty() {
                         if next_fluent {
-                            "Fraasi luettu! ♪  ${phrase_summary} — soita seuraavaksi sujuvasti!"
+                            "Phrase read! ♪  ${phrase_summary} — now play it fluently!"
                         } else if first_fluent {
-                            "Sujuva ensisoitto! ♪  ${phrase_summary}  ·  ${format_rt(rt_ms)}${best_tag}"
+                            "Fluent first try! ♪  ${phrase_summary}  ·  ${format_rt(rt_ms)}${best_tag}"
                         } else {
-                            "Fraasi valmis! ♪  ${phrase_summary}  ·  ${format_rt(rt_ms)}${best_tag}"
+                            "Phrase complete! ♪  ${phrase_summary}  ·  ${format_rt(rt_ms)}${best_tag}"
                         }
                     } else {
-                        "Oikein! ${solved}  ·  ${format_rt(rt_ms)}${best_tag}"
+                        "Correct! ${solved}  ·  ${format_rt(rt_ms)}${best_tag}"
                     }
                     v.row("pill", ui.Box { w: .Hug, h: .Hug, align: .Center, style: badge_st }) { mut v =>
                         v.text("ch", chosen, badge_txt)
@@ -892,9 +892,9 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                         color: .Some(msg_color)
                     })
                     let msg_txt: str = if matched > 0u64 {
-                        "Sujuva soitto: ${matched}/${s.prompt.len} — jatka loppuun!"
+                        "Fluent play: ${matched}/${s.prompt.len} — keep going!"
                     } else {
-                        "Tapaile vapaasti — aloita 1. nuotista kun olet valmis (≤ 1.5 s / nuotti)."
+                        "Explore freely — start from note 1 when ready (≤ 1.5 s / note)."
                     }
                     v.row("pill", ui.Box { w: .Hug, h: .Hug, align: .Center, style: badge_st }) { mut v =>
                         v.text("ch", chosen, badge_txt)
@@ -902,12 +902,12 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     v.text("msg", msg_txt, msg_st)
                 }
                 .FluentTooSlow { total_ms, max_gap_ms } => {
-                    ui.kit.badge(mut v, "slow_pill", "Lähellä", .Warn, .Dark)
+                    ui.kit.badge(mut v, "slow_pill", "Close", .Warn, .Dark)
                     let msg_st = v.style(ui.Style {
                         font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
                         color: .Some(ui.Color.from_rgb(0xfbbf24u32, 1.0))
                     })
-                    v.text("msg", "Oikeat nuotit (${format_rt(total_ms)}), tauko ${format_rt(max_gap_ms)} — kokeile yhtenäisemmin!", msg_st)
+                    v.text("msg", "Right notes (${format_rt(total_ms)}), max gap ${format_rt(max_gap_ms)} — try playing more evenly!", msg_st)
                 }
                 .FluentDone { phrase_summary, total_ms } => {
                     let badge_st = v.style(ui.Style {
@@ -926,12 +926,12 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                         color: .Some(ui.Color.from_rgb(0x4ade80u32, 1.0))
                     })
                     v.row("pill", ui.Box { w: .Hug, h: .Hug, align: .Center, style: badge_st }) { mut v =>
-                        v.text("ch", "Sujuva! ★", badge_txt)
+                        v.text("ch", "Fluent! ★", badge_txt)
                     }
-                    v.text("msg", "Hieno sujuva läpisoitto! ♪  ${phrase_summary}  ·  ${format_rt(total_ms)}", msg_st)
+                    v.text("msg", "Great fluent play-through! ♪  ${phrase_summary}  ·  ${format_rt(total_ms)}", msg_st)
                 }
                 .LevelUp { cleared_level, next_level, all_done } => {
-                    let badge_lbl: str = if all_done { "Mestari ★" } else { "Taso ${cleared_level + 1} ✓" }
+                    let badge_lbl: str = if all_done { "Master ★" } else { "Level ${cleared_level + 1} ✓" }
                     let badge_st = v.style(ui.Style {
                         bg: .Some(ui.Color.from_rgb(0x16a34au32, 1.0))
                         radius: 6.0
@@ -948,9 +948,9 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                         color: .Some(ui.Color.from_rgb(0x4ade80u32, 1.0))
                     })
                     let txt: str = if all_done {
-                        "Kaikki 5 taitotasoa suoritettu — G-avain hallussa!"
+                        "All 5 skill levels completed — treble clef mastered!"
                     } else {
-                        "Taso ${cleared_level + 1} läpi! Avattiin Taso ${next_level + 1}: ${level_name(next_level)}."
+                        "Level ${cleared_level + 1} cleared! Unlocked Level ${next_level + 1}: ${level_name(next_level)}."
                     }
                     v.row("pill", ui.Box { w: .Hug, h: .Hug, align: .Center, style: badge_st }) { mut v =>
                         v.text("ch", badge_lbl, badge_txt)
@@ -976,55 +976,55 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     v.row("pill", ui.Box { w: .Hug, h: .Hug, align: .Center, style: badge_st }) { mut v =>
                         v.text("ch", chosen, badge_txt)
                     }
-                    v.text("msg", "Väärin — ${hint}", msg_st)
+                    v.text("msg", "Wrong — ${hint}", msg_st)
                 }
                 .Skipped { solved } => {
-                    ui.kit.badge(mut v, "skip_pill", "Ohitettu", .Neutral, .Dark)
+                    ui.kit.badge(mut v, "skip_pill", "Skipped", .Neutral, .Dark)
                     let msg_st = v.style(ui.Style {
                         font: ui.Font.sized(13.5, ui.FACE_REGULAR)
                         color: .Some(t.muted)
                     })
                     let skip_txt: str = if s.prompt.dir is .Melodic {
-                        "Nuotti oli ${solved}. Seuraava 4 nuotin melodia!"
+                        "The note was ${solved}. Next 4-note melody!"
                     } else {
-                        "Nuotti oli ${solved}. Harjoitellaan se ryppäänä!"
+                        "The note was ${solved}. Let's practice it in a run!"
                     }
                     v.text("msg", skip_txt, msg_st)
                 }
                 .Idle => {
                     let prompt_txt: str = if s.fluent_stage {
                         if s.fluent.matched > 0u64 {
-                            "Hyvä! ${s.fluent.matched}/${s.prompt.len} sujuvasti — jatka loppuun!"
+                            "Nice! ${s.fluent.matched}/${s.prompt.len} fluently — finish the phrase!"
                         } else {
-                            "Soita fraasi sujuvasti läpi (≤ 1.5 s / nuotti) — voit tapailla vapaasti!  ·  Space = seuraava"
+                            "Play the phrase fluently (≤ 1.5 s / note) — explore freely!  ·  Space = next"
                         }
                     } else if s.prompt.len > 1u64 && s.cursor > 0u64 {
                         let prev_note = s.prompt.notes[s.cursor - 1u64]
                         if s.prompt.dir is .Melodic {
-                            "Melodia ${s.cursor + 1}/${s.prompt.len}  ·  Edellinen: ${note_short_label(prev_note)}"
+                            "Melody ${s.cursor + 1}/${s.prompt.len}  ·  Previous: ${note_short_label(prev_note)}"
                         } else {
                             let dir_word = match s.prompt.dir {
-                                .Ascending => "ylös"
-                                _ => "alas"
+                                .Ascending => "up"
+                                _ => "down"
                             }
-                            "Seuraava askel ${dir_word} nuotista ${note_short_label(prev_note)}."
+                            "Next step ${dir_word} from ${note_short_label(prev_note)}."
                         }
                     } else if s.mic_mode {
                         if s.mic_status == .Unavailable {
-                            "Mikrofonia ei voitu avata — tarkista pw-record / arecord / ffmpeg."
+                            "Could not open microphone — check pw-record / arecord / ffmpeg."
                         } else if s.last_summary.is_empty() {
-                            "Soita nuotti kitaralla tai muulla soittimella (mikä tahansa oktaavi kelpaa)."
+                            "Play a note on guitar or another instrument (any octave works)."
                         } else {
-                            "${s.last_summary}  ·  Soita seuraava nuotti"
+                            "${s.last_summary}  ·  Play the next note"
                         }
                     } else if s.last_summary.is_empty() {
                         if s.piano_mode {
-                            "Piano: A–J = valkoiset (C–H), W/E/T/Y/U = mustat  ·  L = fraasit"
+                            "Piano: A–J = white keys (C–B), W/E/T/Y/U = black keys  ·  L = phrases"
                         } else {
-                            "C–H / B = vastaa  ·  L = fraasit  ·  R = rypäs  ·  P = piano  ·  M = ääni"
+                            "C–B / H = answer  ·  L = phrases  ·  R = run  ·  P = piano  ·  M = sound"
                         }
                     } else {
-                        "${s.last_summary}  ·  Paina seuraavan nuotin kirjainta"
+                        "${s.last_summary}  ·  Press the next note key"
                     }
                     let msg_st = v.style(ui.Style {
                         font: ui.Font.sized(13.0, ui.FACE_REGULAR)
@@ -1051,20 +1051,20 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 
         v.col("stats_card", ui.Box { gap: 8.0, style: stats_card_st }) { mut v =>
             v.row("stats_head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                v.text("st_title", "Nopeus", stats_title_st)
+                v.text("st_title", "Speed", stats_title_st)
                 let summary_txt: str = match s.last_rt_ms {
-                    .Some(ms) => "Viimeisin ${format_rt(ms)}  ·  Nopein ${format_rt(s.best_rt_ms)}"
+                    .Some(ms) => "Last ${format_rt(ms)}  ·  Best ${format_rt(s.best_rt_ms)}"
                     .None => if s.correct > 0u64 {
-                        "Jatkettu  ·  Nopein ${format_rt(s.best_rt_ms)}"
+                        "Resumed  ·  Best ${format_rt(s.best_rt_ms)}"
                     } else {
-                        "Vastaa nähdäksesi nopeus- ja harjoitustilastot"
+                        "Answer to see speed and practice statistics"
                     }
                 }
                 v.text("st_sum", summary_txt, stats_sub_st)
                 v.space()
                 let hard_txt = hardest_notes_summary_for_level(s.stats, s.active_level)
                 if !hard_txt.is_empty() {
-                    let hard_color = if hard_txt == "Kaikki harjoitellut hallussa!" {
+                    let hard_color = if hard_txt == "All practiced notes mastered!" {
                         ui.Color.from_rgb(0x4ade80u32, 1.0)
                     } else {
                         ui.Color.from_rgb(0xfbbf24u32, 1.0)
@@ -1085,19 +1085,19 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 
         v.col("footer", ui.Box { gap: 6.0 }) { mut v =>
             v.row("footer_practice", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                ui.kit.button(mut v, "phrase_btn", "Fraasit (L)", phrase_btn, .Dark, .TogglePhraseMode)
-                ui.kit.button(mut v, "fluent_btn", "Sujuva (V)", fluent_btn, .Dark, .ToggleFluent)
-                ui.kit.button(mut v, "run_btn", "Rypäs (R)", run_btn, .Dark, .StartRun)
-                ui.kit.button(mut v, "guides_btn", "Kiintopisteet (K)", guides_btn, .Dark, .ToggleGuides)
+                ui.kit.button(mut v, "phrase_btn", "Phrases (L)", phrase_btn, .Dark, .TogglePhraseMode)
+                ui.kit.button(mut v, "fluent_btn", "Fluent (V)", fluent_btn, .Dark, .ToggleFluent)
+                ui.kit.button(mut v, "run_btn", "Run (R)", run_btn, .Dark, .StartRun)
+                ui.kit.button(mut v, "guides_btn", "Guides (K)", guides_btn, .Dark, .ToggleGuides)
                 v.space()
-                ui.kit.button(mut v, "skip", "Ohita", skip_btn, .Dark, .Skip)
+                ui.kit.button(mut v, "skip", "Skip", skip_btn, .Dark, .Skip)
             }
             v.row("footer_io", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
                 ui.kit.button(mut v, "piano_btn", "Piano (P)", piano_btn, .Dark, .TogglePiano)
-                ui.kit.button(mut v, "mic_btn", "Mikrofoni (I)", mic_btn, .Dark, .ToggleMic)
-                ui.kit.button(mut v, "sound_btn", "Ääni (M)", sound_btn, .Dark, .ToggleSound)
+                ui.kit.button(mut v, "mic_btn", "Mic (I)", mic_btn, .Dark, .ToggleMic)
+                ui.kit.button(mut v, "sound_btn", "Sound (M)", sound_btn, .Dark, .ToggleSound)
                 v.space()
-                ui.kit.button(mut v, "reset", "Nollaa", reset_btn, .Dark, .ResetStats)
+                ui.kit.button(mut v, "reset", "Reset", reset_btn, .Dark, .ResetStats)
             }
         }
     }
@@ -1136,7 +1136,7 @@ priv fn advance_to_next(mut s: State, now_ns: u64) {
     if s.fluent_stage {
         let last_idx = if s.prompt.len > 0u64 { s.prompt.len - 1u64 } else { 0u64 }
         let cur_step = s.prompt.notes[last_idx]
-        s.last_summary = "Sujuva fraasi: ${format_phrase_notes(s.prompt.notes, s.prompt.len)} ✓"
+        s.last_summary = "Fluent phrase: ${format_phrase_notes(s.prompt.notes, s.prompt.len)} ✓"
         s.prev_phrase = .Some(s.prompt.notes)
         reset_phrase_tracking(mut s)
         s.pending_advance = false
@@ -1164,9 +1164,9 @@ priv fn advance_to_next(mut s: State, now_ns: u64) {
                 s.active_level = next_level
             }
             s.last_summary = if all_done {
-                "Kaikki 5 taitotasoa suoritettu! ★"
+                "All 5 skill levels completed! ★"
             } else {
-                "Taso ${next_level + 1}: ${level_name(next_level)}"
+                "Level ${next_level + 1}: ${level_name(next_level)}"
             }
             reset_phrase_tracking(mut s)
             s.pending_advance = false
@@ -1191,7 +1191,7 @@ priv fn advance_to_next(mut s: State, now_ns: u64) {
         .Some(ms) => " (${format_rt(ms)})"
         .None => ""
     }
-    s.last_summary = "Edellinen: ${note_full_label(cur_step)}${rt_suffix} ✓"
+    s.last_summary = "Previous: ${note_full_label(cur_step)}${rt_suffix} ✓"
     s.pending_advance = false
     s.misses_this_note = 0u64
     s.ghost_note = .None
@@ -1224,10 +1224,10 @@ priv fn advance_to_next(mut s: State, now_ns: u64) {
 /// Applies one user or timer message at monotonic time `now_ns` (nanoseconds).
 pub fn on_at_cmds(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, now_ns: u64) {
     match move msg {
-        .Guess { pc, pressed_b } => {
+        .Guess { pc, pressed_h } => {
             if s.pending_advance { return }
             mark_activity(mut s, now_ns)
-            let chosen = pc_label(pc, pressed_b)
+            let chosen = pc_label(pc, pressed_h)
             if s.fluent_stage {
                 let expected_idx = if s.fluent.matched < s.prompt.len { s.fluent.matched } else { 0u64 }
                 let expected_step = s.prompt.notes[expected_idx]
@@ -1711,7 +1711,7 @@ pub fn main() -> u8 {
         while runner.next(
             mut app,
             |a, mut sh| {
-                sh.window(ui.app.MAIN, "Nuottivisa — G-avain", 660.0, 780.0)
+                sh.window(ui.app.MAIN, "Note Quiz — Treble Clef", 660.0, 780.0)
                 sh.every("idle_tick", std.time.millis(1000), .IdleTick)
                 if a.state.mic_mode {
                     sh.every("mic_poll", std.time.millis(25), .MicTick)
@@ -1763,7 +1763,7 @@ pub fn main() -> u8 {
                     let _ = runner.send(
                         mut app,
                         ui.app.MAIN,
-                        .Guess { pc, pressed_b: false },
+                        .Guess { pc, pressed_h: false },
                         |mut a, move msg, mut cmds| app_update(mut a, move msg, mut cmds),
                     )
                 }
